@@ -8,7 +8,8 @@ use super::continuation::MAX_TOKENS_CONTINUATIONS;
 use super::control::{LEASE_TTL_MILLIS, LeaseGuard, lease_holder_for};
 use super::error::persistence;
 use super::feedback::{
-    CompletionGate, EditStalls, FailureLedger, late_budget_due, recent_changes, zero_progress_due,
+    CompletionGate, EditStalls, FailureLedger, GREEN_LOOP_NUDGE_TURNS, late_budget_due,
+    recent_changes, zero_progress_due,
 };
 use super::summary::{Accounting, stop_reason_token};
 use super::{
@@ -377,6 +378,12 @@ impl Agent {
         // Turn-budget nudge state: whether this run has been told how much
         // of its turn budget it has spent.
         let mut late_nudged = false;
+        // Post-green finish nudge state: consecutive tool-turns after a
+        // green check at the current mutation epoch, and whether this run
+        // has already been asked to finish. Resets on a new mutation,
+        // never fires before verification.
+        let mut turns_after_green: u32 = 0;
+        let mut green_loop_nudged = false;
 
         // Malformed-salvage bookkeeping: consecutive turns in which
         // every tool call carried unparseable (salvaged) arguments.
@@ -541,6 +548,22 @@ impl Agent {
                      output, say what it proves, and change approach.",
                 );
                 self.nudge(session, sink, task_id, text)?;
+            }
+            // A green check already covers the current workspace, yet the
+            // model keeps emitting tool calls. Tell it the one thing the
+            // protocol expects and it has not done: finish with `EndTurn`
+            // and no tool calls. Advisory and one-shot — never refuses a
+            // call, and impossible before verification.
+            if !green_loop_nudged && turns_after_green >= GREEN_LOOP_NUDGE_TURNS {
+                green_loop_nudged = true;
+                self.nudge(
+                    session,
+                    sink,
+                    task_id,
+                    "A green check already covers the current workspace state. The task is \
+                     verified — stop calling tools and finish with EndTurn and no tool calls."
+                        .to_owned(),
+                )?;
             }
             // Item 30 stall-breaker: two consecutive failed edit-family
             // calls on one file mean the model is fighting the file's
@@ -720,9 +743,11 @@ impl Agent {
                     // commits: mutations bump the epoch, green checks pin
                     // it. A fused edit (write + green check in one result)
                     // lands verified.
+                    let mutations_before = completion.mutations;
                     for result in &results {
                         completion.note(result);
                     }
+                    let mutation_changed = completion.mutations != mutations_before;
                     // Zero-progress bookkeeping (item 1.3): a successful
                     // mutating call is progress; anything else is another
                     // turn spent looking. Computed before the commit, which
@@ -823,6 +848,25 @@ impl Agent {
                         nudged = false;
                     } else {
                         turns_since_mutation += 1;
+                    }
+                    // Post-green finish accounting: only turns that follow a
+                    // green check at the *current* mutation epoch count, and
+                    // any real file write/delete resets the streak. A test
+                    // command must have run, so an unrelated green command
+                    // (e.g. `echo`) cannot trigger this.
+                    if mutation_changed {
+                        turns_after_green = 0;
+                        // A new edit re-opens verification; the model may
+                        // need the finish reminder again once that edit is
+                        // green. At most one nudge per mutation epoch.
+                        green_loop_nudged = false;
+                    } else if completion.mutations > 0
+                        && completion.verified_at == Some(completion.mutations)
+                        && completion.tested
+                    {
+                        turns_after_green = turns_after_green.saturating_add(1);
+                    } else {
+                        turns_after_green = 0;
                     }
                     // Copy the (possibly mutated) todo state back, and —
                     // only when it changed — re-append the rendered list

@@ -705,6 +705,167 @@ async fn an_unverified_finish_is_refused_until_the_cap_then_accepted() {
             .any(|i| matches!(i, Item::User { text } if text.contains("Hold on")))
     );
     assert_eq!(summary.turns, 7);
+    // No post-green finish nudge: this run never had a green check at the
+    // current mutation epoch, so the loop must not claim it did.
+    assert!(
+        !nudges
+            .iter()
+            .any(|t| t.contains("green check already covers")),
+        "the post-green nudge must not fire without a green check"
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_verified_but_unended_run_is_nudged_to_finish() {
+    // A fused write + green `cargo test` lands, then the model keeps
+    // calling read-only tools instead of ending. After three such turns
+    // the loop tells it once to finish with EndTurn and no tool calls.
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(Box::new(WritingTool {
+            spec: spec("write"),
+            green: true,
+            check: "cargo test",
+            test_path: true,
+        }))
+        .unwrap();
+    registry
+        .register(Box::new(FakeTool {
+            spec: spec("peek"),
+            read_only: true,
+        }))
+        .unwrap();
+    let provider = FakeProvider::new(
+        capabilities(),
+        vec![
+            completed(
+                assistant(
+                    "fixing",
+                    StopReason::ToolCalls,
+                    vec![tool_call("call_1", "write", json!({}))],
+                ),
+                usage(10, 3, None),
+            ),
+            completed(
+                assistant(
+                    "still looking",
+                    StopReason::ToolCalls,
+                    vec![tool_call("call_2", "peek", json!({}))],
+                ),
+                usage(20, 4, None),
+            ),
+            completed(
+                assistant(
+                    "more looking",
+                    StopReason::ToolCalls,
+                    vec![tool_call("call_3", "peek", json!({}))],
+                ),
+                usage(30, 5, None),
+            ),
+            completed(
+                assistant(
+                    "one more check",
+                    StopReason::ToolCalls,
+                    vec![tool_call("call_4", "peek", json!({}))],
+                ),
+                usage(40, 6, None),
+            ),
+            // A fresh edit re-opens verification; the reminder re-arms
+            // once that edit is green and the model keeps tool-calling.
+            completed(
+                assistant(
+                    "revising",
+                    StopReason::ToolCalls,
+                    vec![tool_call("call_5", "write", json!({}))],
+                ),
+                usage(50, 7, None),
+            ),
+            completed(
+                assistant(
+                    "looking again",
+                    StopReason::ToolCalls,
+                    vec![tool_call("call_6", "peek", json!({}))],
+                ),
+                usage(60, 8, None),
+            ),
+            completed(
+                assistant(
+                    "still looking again",
+                    StopReason::ToolCalls,
+                    vec![tool_call("call_7", "peek", json!({}))],
+                ),
+                usage(70, 9, None),
+            ),
+            completed(
+                assistant(
+                    "last check",
+                    StopReason::ToolCalls,
+                    vec![tool_call("call_8", "peek", json!({}))],
+                ),
+                usage(80, 10, None),
+            ),
+            completed(
+                assistant("done", StopReason::EndTurn, Vec::new()),
+                usage(90, 11, None),
+            ),
+        ],
+    );
+    let requests = provider.requests_handle();
+    let mut session = Session::new(SessionId::new());
+    let (sink, mut receiver) = ChannelEventSink::new();
+    let control = TaskControl::new();
+    let summary = agent(provider, registry, 10)
+        .run_task(&mut session, "fix the bug", &sink, &control)
+        .await
+        .unwrap();
+    assert_eq!(summary.model_requests, 9);
+
+    let nudges: Vec<String> = drain(&mut receiver)
+        .into_iter()
+        .filter_map(|kind| {
+            if let EventKind::LoopNudge { text } = kind {
+                Some(text)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let finish: Vec<&String> = nudges
+        .iter()
+        .filter(|t| t.contains("green check already covers"))
+        .collect();
+    assert_eq!(finish.len(), 2, "one nudge per green mutation epoch");
+    assert!(finish.iter().all(|t| t.contains("EndTurn")));
+
+    let requests = requests.lock().unwrap();
+    // Requests carry the full transcript, so count distinct nudge items
+    // rather than looking for any occurrence in the message list.
+    let nudge_count = |i: usize| {
+        requests[i]
+            .messages
+            .iter()
+            .filter(|m| {
+                matches!(m, Message::User { text } if text.contains("green check already covers"))
+            })
+            .count()
+    };
+    assert_eq!(
+        nudge_count(1),
+        0,
+        "must not fire before three post-green turns"
+    );
+    assert_eq!(
+        nudge_count(4),
+        1,
+        "the first nudge must reach the next request"
+    );
+    assert_eq!(nudge_count(5), 1, "no extra nudge on the new mutation");
+    assert_eq!(
+        nudge_count(8),
+        2,
+        "the nudge re-arms after the next green epoch"
+    );
 }
 
 #[tokio::test]

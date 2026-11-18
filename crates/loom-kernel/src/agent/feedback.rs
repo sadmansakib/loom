@@ -23,6 +23,12 @@ use std::collections::{BTreeMap, HashSet};
 /// nudge itself only adds a message — it never refuses a call.
 pub const ZERO_PROGRESS_TURNS: u32 = 12;
 
+/// Consecutive tool-turns after a green check at the current mutation
+/// epoch before the loop asks the model to finish with `EndTurn`. Unlike
+/// the zero-progress nudge this fires only *after* verification, so it
+/// cannot interrupt genuine exploration.
+pub(super) const GREEN_LOOP_NUDGE_TURNS: u32 = 3;
+
 /// The malformed-arguments ceiling: consecutive turns in which *every*
 /// tool call was a salvaged (unparseable) call after which the task
 /// fails instead of looping. One malformed call is fed back to the
