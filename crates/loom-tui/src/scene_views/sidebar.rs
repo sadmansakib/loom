@@ -469,7 +469,7 @@ pub(super) fn draw_runtime_sidebar(
         Line::from(vec![
             Span::styled(cost, fg(theme::AMBER).add_modifier(Modifier::BOLD)),
             Span::raw(" ".repeat(cost_gap)),
-            Span::styled(period, fg(theme::DIM)),
+            Span::styled(period.clone(), fg(theme::DIM)),
         ]),
         muted(&format!(
             "in {}",
@@ -482,7 +482,93 @@ pub(super) fn draw_runtime_sidebar(
         Line::from(Span::styled(format!("{cached} cached"), fg(theme::TEAL))),
     ];
 
-    if let Some(summary) = &reducer.summary {
+    // Terminal states replace the live dashboard: the run is over, so the
+    // sidebar reports what happened instead of what is next.
+    let terminal = matches!(
+        reducer.task.status,
+        Some(TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled)
+    );
+    let terminal_sections = match reducer.task.status {
+        Some(TaskStatus::Completed) => Some(vec![
+            (
+                "RUN RECORD",
+                run_record_lines(reducer, options, &task_id, &elapsed_label, content.width),
+            ),
+            ("MODEL", model_lines(reducer)),
+            ("TOOLS", tools_record_lines(reducer)),
+            ("COST", cost_lines.clone()),
+            ("EFFICIENCY", efficiency_lines(reducer)),
+        ]),
+        Some(TaskStatus::Failed) => Some(vec![
+            (
+                "RUN RECORD",
+                run_record_lines(reducer, options, &task_id, &elapsed_label, content.width),
+            ),
+            ("MODEL", model_lines(reducer)),
+            ("TOOLS", tools_record_lines(reducer)),
+            ("COST", cost_lines.clone()),
+        ]),
+        Some(TaskStatus::Cancelled) => Some(vec![
+            (
+                "TASK",
+                vec![
+                    heading("TASK"),
+                    {
+                        let glyph = crate::glyphs::glyph(crate::glyphs::Glyph::Cancel, super::glyph_set());
+                        let gap = usize::from(content.width)
+                            .saturating_sub("Cancelled".chars().count() + elapsed_label.chars().count() + 2)
+                            .max(1);
+                        Line::from(vec![
+                            Span::styled(format!("{glyph} "), fg(theme::AMBER)),
+                            Span::styled("Cancelled", fg(theme::AMBER).add_modifier(Modifier::BOLD)),
+                            Span::raw(" ".repeat(gap)),
+                            Span::styled(elapsed_label.clone(), fg(theme::DIM)),
+                        ])
+                    },
+                    muted(&format!(
+                        "{task_id} · stopped at turn {}",
+                        reducer.turn.unwrap_or(0)
+                    )),
+                ],
+            ),
+            (
+                "CANCELLATION LEDGER",
+                cancellation_ledger_lines(reducer, content.width),
+            ),
+            (
+                "RUN SO FAR",
+                vec![
+                    heading("RUN SO FAR"),
+                    muted(&format!("turns committed {}", reducer.committed_turns())),
+                    muted(&format!(
+                        "tool calls {}",
+                        reducer.tool_partition().total()
+                    )),
+                    {
+                        let cost = format_run_cost(reducer, pricing)
+                            .unwrap_or_else(|| "not reported".to_owned());
+                        let cost_gap = usize::from(content.width)
+                            .saturating_sub(cost.chars().count() + period.chars().count())
+                            .max(1);
+                        Line::from(vec![
+                            Span::styled(cost, fg(theme::AMBER).add_modifier(Modifier::BOLD)),
+                            Span::raw(" ".repeat(cost_gap)),
+                            Span::styled(period.clone(), fg(theme::DIM)),
+                        ])
+                    },
+                    muted(&format!(
+                        "events dropped {}",
+                        options.dropped.unwrap_or(0)
+                    )),
+                ],
+            ),
+        ]),
+        _ => None,
+    };
+
+    if !terminal
+        && let Some(summary) = &reducer.summary
+    {
         let census = if summary.model_requests > 0 {
             format!(
                 "final request census {} tokens",
@@ -536,7 +622,9 @@ pub(super) fn draw_runtime_sidebar(
         ]);
     }
 
-    let show_retry = retrying || !reducer.retries.is_empty() || reducer.failure.is_some();
+    let show_retry = retrying
+        || (!reducer.retries.is_empty() && !terminal)
+        || (reducer.failure.is_some() && !terminal);
     let retry_sections = if show_retry {
         Some((
             retry_attempt_lines(reducer, content.width),
@@ -550,7 +638,9 @@ pub(super) fn draw_runtime_sidebar(
 
     // Reserve space for every sidebar section first. Compress informational
     // rows before sacrificing the event panel at shorter terminal heights.
-    let mut sections_data = if let Some((attempts, policy, retried, never)) = retry_sections {
+    let mut sections_data = if let Some(sections) = terminal_sections {
+        sections
+    } else if let Some((attempts, policy, retried, never)) = retry_sections {
         vec![
             ("TASK", task_lines),
             ("ATTEMPTS", attempts),
@@ -619,17 +709,19 @@ pub(super) fn draw_runtime_sidebar(
     // Each bordered section consumes a bottom-rule row in addition to its
     // text. Account for that row so natural section heights do not overrun the
     // sidebar and push EVENTS below the viewport.
-    let mut minimums = if show_retry {
+    let mut minimums = if terminal {
+        vec![3_u16; sections_data.len()]
+    } else if show_retry {
         vec![4_u16, 5, 5, 3, 3, 3]
     } else {
         vec![4, 6, 5, 3, 3]
     };
-    if !show_retry && options.approval.is_some() {
+    if !show_retry && !terminal && options.approval.is_some() {
         minimums.insert(4, 3);
         minimums.insert(5, 3);
         minimums.insert(6, 3);
     }
-    if !show_retry && reducer.task.status.is_none() {
+    if !show_retry && !terminal && reducer.task.status.is_none() {
         minimums.insert(4, 3);
         minimums.insert(5, 3);
     }
@@ -692,18 +784,275 @@ pub(super) fn draw_runtime_sidebar(
     } else {
         vec![heading("EVENTS")]
     };
-    event_lines.extend(
-        reducer
+    // Long tool batches would otherwise flood the panel with identical
+    // names; runs of the same event collapse to one row with a count.
+    let grouped = grouped_events(
+        &reducer
             .recent_events
             .iter()
             .skip(options.sidebar_scroll_back)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    event_lines.extend(
+        grouped
+            .into_iter()
             .take(event_rows.saturating_sub(1).min(3))
-            .map(|event| event_line(event)),
+            .map(|(sequence, name, count)| {
+                if count > 1 {
+                    event_line(&format!("#{sequence} {name} ×{count}"))
+                } else {
+                    event_line(&format!("#{sequence} {name}"))
+                }
+            }),
     );
     frame.render_widget(
         Paragraph::new(event_lines).style(Style::default().bg(theme::BG)),
         event_area,
     );
+}
+
+/// Collapses consecutive same-name entries in the newest-first event log to
+/// `(newest sequence, name, run length)` rows.
+fn grouped_events(events: &[String]) -> Vec<(String, String, u32)> {
+    let mut grouped: Vec<(String, String, u32)> = Vec::new();
+    for event in events {
+        let Some((sequence, name)) = event.split_once(' ') else {
+            continue;
+        };
+        let name = name.to_owned();
+        if let Some((_, last_name, count)) = grouped.last_mut() {
+            if *last_name == name {
+                *count += 1;
+                continue;
+            }
+        }
+        grouped.push((sequence.to_owned(), name, 1));
+    }
+    grouped
+}
+
+/// RUN RECORD header shared by completed and failed sidebars: outcome line,
+/// frozen wall time, and which model at which effort produced it.
+fn run_record_lines(
+    reducer: &Reducer,
+    options: &LiveViewOptions<'_>,
+    task_id: &str,
+    elapsed_label: &str,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let set = super::glyph_set();
+    let failed = reducer.task.status == Some(TaskStatus::Failed);
+    let (glyph, word, color) = if failed {
+        (crate::glyphs::glyph(crate::glyphs::Glyph::Cross, set), "failed", theme::CORAL)
+    } else {
+        (crate::glyphs::glyph(crate::glyphs::Glyph::Check, set), "success", theme::SAGE)
+    };
+    let mut lines = vec![
+        heading(&format!(
+            "RUN RECORD · {}",
+            options.task_label.unwrap_or("no label")
+        )),
+        {
+            let gap = usize::from(width)
+                .saturating_sub(word.chars().count() + elapsed_label.chars().count() + 2)
+                .max(1);
+            Line::from(vec![
+                Span::styled(format!("{glyph} "), fg(color)),
+                Span::styled(word, fg(color).add_modifier(Modifier::BOLD)),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(elapsed_label.to_owned(), fg(theme::DIM)),
+            ])
+        },
+        muted(&format!(
+            "{task_id} · {} · {}",
+            options.model.unwrap_or("model unavailable"),
+            options.effort.unwrap_or("effort unavailable"),
+        )),
+    ];
+    if let Some(failure) = &reducer.failure {
+        lines.push(muted(&format!(
+            "{} · session intact at turn {}",
+            failure.title, failure.intact_turn
+        )));
+        let discarded = reducer.discarded_attempt_tokens();
+        if discarded > 0 {
+            lines.push(muted(&format!(
+                "discarded in failed attempts {}",
+                super::format_compact_tokens(discarded)
+            )));
+        }
+    }
+    lines
+}
+
+/// MODEL accounting for a finished run: every number comes from the
+/// reducer's accumulated usage, never re-derived from the provider.
+fn model_lines(reducer: &Reducer) -> Vec<Line<'static>> {
+    let usage = reducer.usage;
+    let reported = reducer.usage_reported;
+    let value = |tokens: u64| {
+        if reported {
+            super::format_compact_tokens(tokens)
+        } else {
+            "not reported".to_owned()
+        }
+    };
+    let requests = reducer.committed_turns() + reducer.retries.len() as u64;
+    let mut input_spans = vec![Span::styled(
+        format!("input {}", value(usage.input_tokens)),
+        fg(theme::DIM),
+    )];
+    if reported
+        && usage.input_tokens > 0
+        && let Some(cached) = usage.cached_input_tokens
+    {
+        input_spans.push(Span::styled(
+            format!(" · {}%", cached * 100 / usage.input_tokens),
+            fg(theme::TEAL),
+        ));
+    }
+    vec![
+        heading("MODEL"),
+        muted(&format!("turns {}", reducer.committed_turns())),
+        muted(&format!("requests {requests}")),
+        muted(&format!("retries {}", reducer.retries.len())),
+        Line::from(input_spans),
+        muted(&format!("output {}", value(usage.output_tokens))),
+    ]
+}
+
+/// TOOLS ledger row set for a finished run: ok count plus one coral row per
+/// failed kind, so every failure is named.
+fn tools_record_lines(reducer: &Reducer) -> Vec<Line<'static>> {
+    let set = super::glyph_set();
+    let partition = reducer.tool_partition();
+    let mut lines = vec![
+        heading(&format!("TOOLS · {} CALLS", partition.total())),
+        Line::from(Span::styled(
+            format!(
+                "{} {} ok",
+                crate::glyphs::glyph(crate::glyphs::Glyph::Check, set),
+                partition.completed_ok
+            ),
+            fg(theme::SAGE),
+        )),
+    ];
+    for (kind, count) in reducer.failed_tool_kinds() {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "{} {kind} {count}",
+                crate::glyphs::glyph(crate::glyphs::Glyph::Cross, set)
+            ),
+            fg(theme::CORAL),
+        )));
+    }
+    lines
+}
+
+/// EFFICIENCY appears only on completed runs: both rates come from
+/// reducer-derived formulas, not the provider bill.
+fn efficiency_lines(reducer: &Reducer) -> Vec<Line<'static>> {
+    let rate = |value: Option<f64>, places: usize| {
+        value.map_or_else(
+            || "n/a".to_owned(),
+            |number| format!("{number:.places$}"),
+        )
+    };
+    vec![
+        heading("EFFICIENCY"),
+        muted(&format!(
+            "tasks / turn {}",
+            rate(reducer.tasks_per_turn(), 2)
+        )),
+        muted(&format!(
+            "tasks / M tokens {}",
+            rate(reducer.tasks_per_million_tokens(), 1)
+        )),
+    ]
+}
+
+/// CANCELLED ledger: three groups over the whole run's tool calls plus a
+/// stacked bar in the same three colors.
+fn cancellation_ledger_lines(reducer: &Reducer, width: u16) -> Vec<Line<'static>> {
+    let set = super::glyph_set();
+    let partition = reducer.tool_partition();
+    let total = partition.total();
+    vec![
+        heading(&format!("CANCELLATION LEDGER · {total} CALLS")),
+        Line::from(vec![
+            Span::styled(
+                format!(
+                    "{} completed {} ",
+                    crate::glyphs::glyph(crate::glyphs::Glyph::Check, set),
+                    partition.completed()
+                ),
+                fg(theme::SAGE),
+            ),
+            Span::styled(
+                format!(
+                    "/ {} ok · {} error, real results kept",
+                    partition.completed_ok, partition.completed_failed
+                ),
+                fg(theme::DIM),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                format!(
+                    "{} interrupted {} ",
+                    crate::glyphs::glyph(crate::glyphs::Glyph::Warning, set),
+                    partition.interrupted
+                ),
+                fg(theme::AMBER),
+            ),
+            Span::styled("/ Cancelled { started: true }", fg(theme::DIM)),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                format!(
+                    "{} not run {} ",
+                    crate::glyphs::glyph(crate::glyphs::Glyph::Pending, set),
+                    partition.not_run
+                ),
+                fg(theme::DIM),
+            ),
+            Span::styled("/ Cancelled { started: false }", fg(theme::DIM)),
+        ]),
+        stacked_bar(
+            [
+                (partition.completed() as u64, theme::SAGE),
+                (partition.interrupted as u64, theme::AMBER),
+                (partition.not_run as u64, theme::DIM),
+            ],
+            width,
+        ),
+    ]
+}
+
+/// Stacked proportional bar over `width` cells using largest remainder, so
+/// tiny groups still earn a cell when they can.
+fn stacked_bar(parts: [(u64, Color); 3], width: u16) -> Line<'static> {
+    let total: u64 = parts.iter().map(|(count, _)| count).sum();
+    if total == 0 || width == 0 {
+        return Line::from(Span::styled(String::new(), fg(theme::DIM)));
+    }
+    let width = u64::from(width);
+    let mut spans = Vec::new();
+    let mut assigned = 0_u64;
+    for (index, (count, color)) in parts.iter().enumerate() {
+        let is_last = index == parts.len() - 1;
+        let cells = if is_last {
+            width - assigned
+        } else {
+            (*count * width) / total
+        };
+        assigned += cells;
+        if cells > 0 {
+            spans.push(Span::styled("█".repeat(cells as usize), fg(*color)));
+        }
+    }
+    Line::from(spans)
 }
 
 fn retry_attempt_lines(reducer: &Reducer, width: u16) -> Vec<Line<'static>> {
