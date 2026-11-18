@@ -1,6 +1,6 @@
 //! Hardening for the git invocations loom itself runs on the host —
 //! the facts scan (`repo.rs`), worktree machinery (`worktrees.rs`),
-//! and the CLI's rewind checkpoint (`cli/workspace.rs`). Distinct
+//! and the rewind checkpoint/restore (`workspace.rs`). Distinct
 //! from model-driven git, which runs inside the `run_command`
 //! sandbox.
 //!

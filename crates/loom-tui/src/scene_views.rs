@@ -1085,10 +1085,19 @@ pub(crate) fn rewind_panel(rows: &[loom_core::kernel::rewind::RewindBoundary]) -
         "the fork keeps [0, IDX) · the original session stays intact",
         fg(theme::DIM),
     ))];
-    // The fork is conversation-only unless `--restore` is passed; the
-    // panel says both halves so the tree is never silently left behind.
+    // The fork is conversation-only unless a restore flag is passed;
+    // the panel names both tiers so the tree is never silently left
+    // behind and the heavier reset is discoverable.
     lines.push(Line::from(Span::styled(
-        "later file edits stay in the tree · /rewind IDX --restore reverts them",
+        "later file edits stay in the tree by default",
+        fg(theme::DIM),
+    )));
+    lines.push(Line::from(Span::styled(
+        "  IDX --restore   reverts the recorded edits",
+        fg(theme::DIM),
+    )));
+    lines.push(Line::from(Span::styled(
+        "  IDX --to-start  resets to the session-start commit (clean start only)",
         fg(theme::DIM),
     )));
     let shown = rows.len().min(20);

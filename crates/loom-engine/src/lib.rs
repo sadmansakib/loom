@@ -47,6 +47,7 @@ pub mod routing;
 pub mod scout;
 pub mod trace;
 pub mod trace_stats;
+pub mod workspace;
 pub mod worktrees;
 
 pub use engine::{

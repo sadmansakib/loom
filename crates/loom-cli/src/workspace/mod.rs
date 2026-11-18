@@ -1,64 +1,12 @@
-//! Workspace snapshots for the rewind surface (`docs/rewind-design.md`
-//! §4 tier 1 and §5 safety rule).
+//! The rewind surface's restore halves, re-exported for the CLI.
 //!
-//! Tier 1 is the CLI adapter's seam (the engine never touches git
-//! directly outside worktrees):
-//!
-//! - [`snapshot_start`] runs at `loom run` start, before the task can
-//!   touch the tree, and captures the workspace's git HEAD when — and
-//!   only when — the checkout was clean. A dirty or non-git start is
-//!   recorded as such, so a later restore refuses with the real reason
-//!   instead of guessing (tier 0).
-//! - [`plan_restore`] / [`apply_restore`] turn a recorded
-//!   [`StartCheckpoint`] back into tree state (tier 1: `git reset` to
-//!   the clean start). Refusal beats best-effort: every claim the
-//!   restore makes is checked first, and the mutation writes a recovery
-//!   snapshot before it resets anything (invariant 2).
-//!
-//! Tier 2 (boundary restores from recorded pre-images) lives in
-//! `loom_kernel::workspace`, shared with the TUI and `loom chat`.
+//! Tier 1 (git snapshot at session start, `git reset` restore) lives in
+//! `loom_engine::workspace`; tier 2 (per-boundary pre-images) lives in
+//! `loom_kernel::workspace`. Both are shared with the TUI and
+//! `loom chat` so no frontend can drift on fork-validity or
+//! restore-safety rules.
 
-use std::path::Path;
-
-mod restore;
-mod snapshot;
-#[cfg(test)]
-mod tests;
-
+pub use loom_core::engine::workspace::{RestorePlan, apply_restore, plan_restore, snapshot_start};
 pub use loom_core::kernel::workspace::{
     BoundaryRestorePlan, apply_boundary_restore, boundary_restore_summary, plan_boundary_restore,
 };
-pub use restore::*;
-pub use snapshot::*;
-
-/// Runs `git -C <root> <args>`, returning trimmed stdout.
-///
-/// The error message is git's stderr when it has one — the caller
-/// surfaces it, and a git that is missing or unhappy should never be
-/// papered over here. Every invocation is hardened
-/// (`loom_core::engine::hostgit`): the repo's own config cannot name
-/// programs for git to execute.
-fn run_git(root: &Path, args: &[&str]) -> std::result::Result<String, String> {
-    let output = std::process::Command::new("git")
-        .args(loom_core::engine::hostgit::CONFIG_ARGS)
-        .args(loom_core::engine::hostgit::neutralize_filters(root))
-        .env(
-            loom_core::engine::hostgit::ENV_NOSYSTEM.0,
-            loom_core::engine::hostgit::ENV_NOSYSTEM.1,
-        )
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .map_err(|error| format!("running git: {error}"))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        Err(if stderr.is_empty() {
-            format!("git {} failed", args.first().copied().unwrap_or_default())
-        } else {
-            stderr
-        })
-    }
-}

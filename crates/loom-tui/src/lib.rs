@@ -1999,12 +1999,68 @@ async fn resume_session(
     }
 }
 
-/// What a `/rewind IDX --restore` did, for the notice line.
+/// What a `/rewind IDX --restore|--to-start` did, for the notice line.
 #[derive(Debug)]
-struct Restored {
-    rewritten: usize,
-    deleted: usize,
-    snapshot: PathBuf,
+enum Restored {
+    /// The tree was reset to the session-start commit.
+    Start { head: String, patch: PathBuf },
+    /// Recorded pre-images were written back at the boundary.
+    Boundary {
+        rewritten: usize,
+        deleted: usize,
+        snapshot: PathBuf,
+    },
+}
+
+impl Restored {
+    fn note(&self) -> String {
+        match self {
+            Restored::Start { head, patch } => format!(
+                " · reset workspace to start {} (recovery patch: {})",
+                head.get(..8).unwrap_or(head),
+                patch.display()
+            ),
+            Restored::Boundary {
+                rewritten,
+                deleted,
+                snapshot,
+            } => format!(
+                " · restored {rewritten} file(s), deleted {deleted} (recovery snapshot: {})",
+                snapshot.display()
+            ),
+        }
+    }
+}
+
+/// The tree half of a rewind, planned read-only before the fork.
+#[derive(Clone, Copy)]
+enum TreeRestore {
+    /// Conversation only.
+    None,
+    /// Tier 2: recorded pre-images at the boundary.
+    Boundary {
+        /// Restore the provable files even when the dropped region ran
+        /// commands no pre-image can undo.
+        accept_unrestorable: bool,
+    },
+    /// Tier 1: `git reset` to the clean session-start commit.
+    Start,
+}
+
+/// Either tier's plan, held until the fork succeeded.
+enum TreePlan {
+    Start(loom_core::engine::workspace::RestorePlan),
+    Boundary(loom_core::kernel::workspace::BoundaryRestorePlan),
+}
+
+fn start_checkpoint(
+    store: &loom_core::store::SqliteStore,
+    session: &Session,
+) -> Result<loom_core::kernel::store::StartCheckpoint> {
+    store.start_checkpoint(&session.id)?.with_context(|| {
+        "no start checkpoint recorded for this session, so its workspace \
+         is unknown (the conversation fork alone is available)"
+    })
 }
 
 /// Forks `session` at `boundary` through the store, optionally restoring
@@ -2014,32 +2070,34 @@ fn fork_session(
     db_path: &Path,
     session: &Session,
     boundary: &loom_core::kernel::rewind::RewindBoundary,
-    restore: bool,
-    accept_unrestorable: bool,
+    restore: TreeRestore,
 ) -> Result<(loom_core::SessionId, Option<Restored>)> {
     let store =
         loom_core::store::SqliteStore::open(db_path).context("opening the session store")?;
-    let plan = if restore {
-        let checkpoint = store.start_checkpoint(&session.id)?.with_context(|| {
-            "no start checkpoint recorded for this session, so its workspace \
-             is unknown (the conversation fork alone is available)"
-        })?;
-        let plan = loom_core::kernel::workspace::plan_boundary_restore(
-            session,
-            boundary.index,
-            &checkpoint.workspace,
-        )?;
-        if !plan.commands.is_empty() && !accept_unrestorable {
-            anyhow::bail!(
-                "the dropped region ran {} command(s) Loom cannot undo; pass \
-                 --accept-unrestorable to restore the provable file changes \
-                 anyway",
-                plan.commands.len()
-            );
+    let plan = match restore {
+        TreeRestore::None => None,
+        TreeRestore::Start => Some(TreePlan::Start(loom_core::engine::workspace::plan_restore(
+            &start_checkpoint(&store, session)?,
+        )?)),
+        TreeRestore::Boundary {
+            accept_unrestorable,
+        } => {
+            let checkpoint = start_checkpoint(&store, session)?;
+            let plan = loom_core::kernel::workspace::plan_boundary_restore(
+                session,
+                boundary.index,
+                &checkpoint.workspace,
+            )?;
+            if !plan.commands.is_empty() && !accept_unrestorable {
+                anyhow::bail!(
+                    "the dropped region ran {} command(s) Loom cannot undo; pass \
+                     --accept-unrestorable to restore the provable file changes \
+                     anyway, or --to-start to reset to the session-start commit",
+                    plan.commands.len()
+                );
+            }
+            Some(TreePlan::Boundary(plan))
         }
-        Some(plan)
-    } else {
-        None
     };
     let new_id = loom_core::SessionId::new();
     store.fork(
@@ -2047,21 +2105,28 @@ fn fork_session(
         loom_core::kernel::transcript::ItemIndex::from(boundary.index),
         &new_id,
     )?;
-    let restored = match &plan {
-        Some(plan) => {
-            let snapshot = loom_core::kernel::workspace::apply_boundary_restore(plan, &store)?;
+    let restored = match plan {
+        None => None,
+        Some(TreePlan::Start(plan)) => {
+            let patch = loom_core::engine::workspace::apply_restore(&plan)?;
+            Some(Restored::Start {
+                head: plan.head,
+                patch,
+            })
+        }
+        Some(TreePlan::Boundary(plan)) => {
+            let snapshot = loom_core::kernel::workspace::apply_boundary_restore(&plan, &store)?;
             let rewritten = plan
                 .entries
                 .iter()
                 .filter(|entry| entry.content.is_some())
                 .count();
-            Some(Restored {
+            Some(Restored::Boundary {
                 rewritten,
                 deleted: plan.entries.len() - rewritten,
                 snapshot,
             })
         }
-        None => None,
     };
     Ok((new_id, restored))
 }
@@ -2069,9 +2134,10 @@ fn fork_session(
 /// `/rewind`: list the fork boundaries of the live session, or fork at
 /// `IDX` and swap the view onto the fork. `--restore` also rewinds the
 /// tree to that boundary from recorded pre-images (`--accept-unrestorable`
-/// lets it proceed past commands, which no pre-image can undo). The
-/// original session is never touched — rewind is a copy
-/// (`docs/rewind-design.md`).
+/// lets it proceed past commands, which no pre-image can undo);
+/// `--to-start` instead resets the whole tree to the session-start commit,
+/// which also undoes unrecorded changes (clean starts only). The original
+/// session is never touched — rewind is a copy (`docs/rewind-design.md`).
 async fn rewind_action(
     text: &str,
     config: &EngineConfig,
@@ -2093,8 +2159,24 @@ async fn rewind_action(
         );
     };
     let flags: Vec<&str> = words.collect();
-    let restore = flags.contains(&"--restore");
-    let accept = flags.contains(&"--accept-unrestorable");
+    if let Some(unknown) = flags
+        .iter()
+        .find(|flag| !matches!(**flag, "--restore" | "--to-start" | "--accept-unrestorable"))
+    {
+        return (
+            None,
+            format!("`{unknown}` is not a rewind flag · use --restore or --to-start"),
+        );
+    }
+    let restore = if flags.contains(&"--to-start") {
+        TreeRestore::Start
+    } else if flags.contains(&"--restore") {
+        TreeRestore::Boundary {
+            accept_unrestorable: flags.contains(&"--accept-unrestorable"),
+        }
+    } else {
+        TreeRestore::None
+    };
     let Ok(index) = arg.parse::<u32>() else {
         return (
             None,
@@ -2107,7 +2189,7 @@ async fn rewind_action(
             format!("boundary {index} is not a cut point · bare /rewind lists them"),
         );
     };
-    match fork_session(&config.db_path, session, boundary, restore, accept) {
+    match fork_session(&config.db_path, session, boundary, restore) {
         Ok((new_id, restored)) => {
             // The engine is already open; resume swaps the live handle
             // onto the fork and rebuilds the thread from its events.
@@ -2121,14 +2203,7 @@ async fn rewind_action(
                 &new_id.to_string(),
             )
             .await;
-            let restored = restored.map_or_else(String::new, |done| {
-                format!(
-                    " · restored {} file(s), deleted {} (recovery snapshot: {})",
-                    done.rewritten,
-                    done.deleted,
-                    done.snapshot.display()
-                )
-            });
+            let restored = restored.map_or_else(String::new, |done| done.note());
             (
                 None,
                 format!(
@@ -2141,30 +2216,22 @@ async fn rewind_action(
     }
 }
 
-/// Records the start checkpoint the CLI records at `loom run` start, so
-/// a TUI-started session can `/rewind IDX --restore` (the tier-2 plan
-/// reads its workspace). The TUI has no tier-1 surface, so only the
-/// workspace is recorded: tier 2 needs nothing more, and `--to-start`
-/// from the CLI still refuses with the recorded reason. Sessions that
-/// already have one (resumed, or started by `loom run`) are left alone.
+/// Records the start checkpoint at first task start, the same one
+/// `loom run` records, so `/rewind --restore` has a workspace and
+/// `--to-start` has the clean HEAD to reset to. Sessions that already
+/// have one (resumed, or started by the CLI) are left alone: their
+/// original start is the truth.
 fn record_start_checkpoint(config: &EngineConfig, session: &Session) -> Option<String> {
     let store = match loom_core::store::SqliteStore::open(&config.db_path) {
         Ok(store) => store,
         Err(error) => return Some(format!("no start checkpoint recorded: {error}")),
     };
-    // Never overwrite: a resumed session's original checkpoint has
-    // tier-1 meaning the TUI cannot reproduce.
     match store.start_checkpoint(&session.id) {
         Ok(Some(_)) => return None,
         Ok(None) => {}
         Err(error) => return Some(format!("no start checkpoint recorded: {error}")),
     }
-    let checkpoint = loom_core::kernel::store::StartCheckpoint {
-        workspace: std::fs::canonicalize(&config.workspace)
-            .unwrap_or_else(|_| config.workspace.clone()),
-        head: None,
-        reason: Some("workspace snapshot not recorded by the TUI".to_owned()),
-    };
+    let checkpoint = loom_core::engine::workspace::snapshot_start(&config.workspace);
     let recorded = store
         .ensure_session(&session.id)
         .and_then(|()| store.record_start_checkpoint(&session.id, &checkpoint));
@@ -2340,8 +2407,8 @@ mod tests {
 
         // A restore without a start checkpoint is refused before the fork,
         // so no orphan fork id is left in the store.
-        let error =
-            fork_session(&path, &session, &boundary, true, false).expect_err("no checkpoint");
+        let error = fork_session(&path, &session, &boundary, TreeRestore::Start)
+            .expect_err("no checkpoint");
         assert!(
             error.to_string().contains("no start checkpoint"),
             "error said: {error}"
@@ -2356,7 +2423,8 @@ mod tests {
         );
 
         // The conversation-only fork still works and copies nothing.
-        let (fork_id, restored) = fork_session(&path, &session, &boundary, false, false).unwrap();
+        let (fork_id, restored) =
+            fork_session(&path, &session, &boundary, TreeRestore::None).unwrap();
         assert!(restored.is_none());
         let store = loom_core::store::SqliteStore::open(&path).unwrap();
         assert!(store.load(&fork_id).unwrap().is_some());
@@ -2373,18 +2441,37 @@ mod tests {
                 &loom_core::kernel::store::StartCheckpoint {
                     workspace: workspace.clone(),
                     head: None,
-                    reason: None,
+                    reason: Some("workspace was dirty at session start".to_owned()),
                 },
             )
             .unwrap();
-        let (_, restored) = fork_session(&path, &session, &boundary, true, false).unwrap();
-        let restored = restored.expect("restore ran");
-        assert_eq!(restored.rewritten, 0);
-        assert!(restored.snapshot.is_dir());
+        // Tier 1 refuses a start the checkpoint could not prove, also
+        // before the fork, and quotes the recorded reason.
+        let error = fork_session(&path, &session, &boundary, TreeRestore::Start)
+            .expect_err("no restore point");
         assert!(
-            restored
-                .snapshot
-                .starts_with(workspace.join(".loom").join("rewind"))
+            error.to_string().contains("dirty at session start"),
+            "error said: {error}"
+        );
+        let restore = TreeRestore::Boundary {
+            accept_unrestorable: false,
+        };
+        let (_, restored) = fork_session(&path, &session, &boundary, restore).unwrap();
+        let Some(Restored::Boundary {
+            rewritten,
+            deleted,
+            snapshot,
+        }) = restored
+        else {
+            panic!("boundary restore ran");
+        };
+        assert_eq!(rewritten, 0);
+        assert_eq!(deleted, 0);
+        assert!(snapshot.is_dir());
+        assert!(
+            snapshot.starts_with(workspace.join(".loom").join("rewind")),
+            "snapshot at {}",
+            snapshot.display()
         );
         let _ = std::fs::remove_dir_all(&workspace);
         let _ = std::fs::remove_file(&path);

@@ -2277,11 +2277,15 @@ Two small gaps surfaced and are recorded here so they are not lost
    in-session, `--restore` carries the tree with it.
    TUI parity shipped 2026-11-18: `/stats` renders the session's
    transcript-derived numbers, `/rewind` lists boundaries in the info
-   panel, `/rewind IDX` forks in place, and `/rewind IDX --restore`
+   panel, `/rewind IDX` forks in place, `/rewind IDX --restore`
    applies the tier-2 tree restore (with `--accept-unrestorable` past
-   the `commands_run` gate) — the boundary/restore derivation lives in
-   `loom_kernel::rewind` and `loom_kernel::workspace`, shared with the
-   CLI so the two cannot drift.
+   the `commands_run` gate), and `/rewind IDX --to-start` resets the
+   tree to the session-start commit. The TUI now records the same
+   start checkpoint `loom run` records, and the tier-1 snapshot/reset
+   moved to `loom_engine::workspace` so every frontend shares it —
+   boundary/restore derivation lives in `loom_kernel::rewind` and
+   `loom_kernel::workspace`/`loom_engine::workspace`, so the surfaces
+   cannot drift.
    Rollout step 2 shipped 2026-11-06: `StartCheckpoint` recorded by
    `loom run` at session start (schema v4 `start_checkpoints` table;
    clean checkout stores the HEAD, dirty/non-git stores the refusal

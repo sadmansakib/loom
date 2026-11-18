@@ -1,7 +1,7 @@
 //! Tier-2 boundary restore from recorded per-turn pre-images.
 //!
 //! Shared by `loom rewind`, `loom chat`'s `/rewind`, and the TUI; the
-//! git-based tier-1 restore stays in the CLI adapter.
+//! git-based tier-1 restore lives in `loom_engine::workspace`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

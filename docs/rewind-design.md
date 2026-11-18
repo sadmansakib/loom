@@ -144,6 +144,10 @@ it does not run.
 - Item 22 frontends call the same `fork` + restore helpers through the
   facade; `AwaitingInput` marks the idle points where a rewind needs no
   lease guard.
+- The TUI (`loom tui`) exposes the same surface in place: `/rewind`
+  lists boundaries, `/rewind IDX [--restore|--to-start]` forks and
+  optionally carries the tree, and the TUI records the same start
+  checkpoint at first task start.
 
 ## Invariants
 
