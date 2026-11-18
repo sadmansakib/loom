@@ -6,7 +6,7 @@ use std::path::Path;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use loom_core::TaskControl;
 
-use crate::input::{PromptEditor, expand_file_mentions};
+use crate::input::{expand_file_mentions, PromptEditor};
 use crate::reducer::Reducer;
 
 #[allow(clippy::too_many_arguments)]
@@ -347,11 +347,32 @@ pub(crate) fn route_event(
     let (thread_scroll_back, sidebar_scroll_back) = scroll;
     match event {
         Event::Key(key) => {
+            // Up/Down walk the thread rows whenever a transcript can be
+            // selected: mid-run, and after a terminal event where the run's
+            // rows settle into the final ledger.
+            let terminal = matches!(
+                context.reducer.task.status,
+                Some(
+                    loom_core::kernel::session::TaskStatus::Completed
+                        | loom_core::kernel::session::TaskStatus::Failed
+                        | loom_core::kernel::session::TaskStatus::Cancelled
+                )
+            );
             let selecting = matches!(key.code, KeyCode::Up | KeyCode::Down)
-                && context.control.is_some()
-                && context.input.text.is_empty();
+                && context.input.text.is_empty()
+                && (context.control.is_some() || terminal);
             if selecting {
-                context.reducer.move_selection(key.code == KeyCode::Down);
+                let forward = key.code == KeyCode::Down;
+                let at_first = !forward
+                    && context.reducer.selected.as_ref().is_none_or(|selection| {
+                        Some(selection) == context.reducer.selection_targets().first()
+                    });
+                if at_first && context.control.is_none() {
+                    // Up past the first row edits the last task instead.
+                    handle_key(key, context);
+                    return Ok(());
+                }
+                context.reducer.move_selection(forward);
                 *thread_scroll_back = 0;
                 return Ok(());
             }
@@ -443,6 +464,75 @@ mod tests {
         let mut sidebar = false;
         press_tab(&mut input, &mut sidebar);
         assert!(!sidebar);
+    }
+
+    #[test]
+    fn terminal_states_select_rows_and_up_at_top_recalls_the_last_task() {
+        use loom_core::kernel::event::{EventEnvelope, EventKind, EVENT_SCHEMA_VERSION};
+        use loom_core::kernel::id::TaskId;
+        use loom_core::kernel::session::TaskStatus;
+        use loom_core::TaskControl;
+
+        let mut reducer = Reducer::default();
+        reducer.begin_task("check the ledger");
+        let task_id = TaskId::new();
+        let envelope = |sequence: u64, kind: EventKind| EventEnvelope {
+            schema_version: EVENT_SCHEMA_VERSION,
+            timestamp_millis: None,
+            sequence,
+            task_id: task_id.clone(),
+            kind,
+        };
+        reducer.reduce(&envelope(1, EventKind::TaskStarted), 0);
+        reducer.reduce(&envelope(2, EventKind::TurnStarted { turn: 1 }), 0);
+        reducer.reduce(&envelope(3, EventKind::TaskCompleted), 0);
+        assert_eq!(reducer.task.status, Some(TaskStatus::Completed));
+        assert_eq!(reducer.selection_targets().len(), 1, "turn 1 is selectable");
+
+        let mut input = PromptEditor::default();
+        let mut help = false;
+        let mut picker = false;
+        let mut sidebar = false;
+        let mut quit = false;
+        let mut pending_task = None;
+        let mut pending_display_prompt = None;
+        let mut redraw = false;
+        let mut thread_scroll_back = 0usize;
+        let mut sidebar_scroll_back = 0usize;
+        {
+            let mut context = KeyContext {
+                input: &mut input,
+                workspace: Path::new("."),
+                help: &mut help,
+                picker: &mut picker,
+                sidebar: &mut sidebar,
+                quit: &mut quit,
+                pending_task: &mut pending_task,
+                pending_display_prompt: &mut pending_display_prompt,
+                control: None::<&'static TaskControl>,
+                reducer: &mut reducer,
+                redraw: &mut redraw,
+            };
+            // Down selects the first row even with no live task.
+            route_event(
+                crossterm::event::Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+                || Ok(80u16),
+                (&mut thread_scroll_back, &mut sidebar_scroll_back),
+                &mut context,
+            )
+            .unwrap();
+            assert!(context.reducer.selected.is_some());
+            // Up past the first row recalls the last task into the composer.
+            route_event(
+                crossterm::event::Event::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
+                || Ok(80u16),
+                (&mut thread_scroll_back, &mut sidebar_scroll_back),
+                &mut context,
+            )
+            .unwrap();
+        }
+        assert_eq!(input.text, "check the ledger");
+        assert_eq!(input.cursor, input.text.len());
     }
 
     #[test]
