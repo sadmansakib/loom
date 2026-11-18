@@ -65,7 +65,9 @@ const MENU_MAX_ENTRIES: usize = 64;
 pub(super) fn render_menu(entries: &[McpCatalogEntry]) -> String {
     let mut out = String::from(
         "MCP servers attached; their tools are deferred to keep context small. \
-         Find tools with mcp_search_tools, load what you need with mcp_load_tools:",
+         Find tools with mcp_search_tools, load what you need with \
+         mcp_load_tools, unload them with mcp_unload_tools when the job \
+         is done:",
     );
     for (shown, entry) in entries.iter().enumerate() {
         if shown == MENU_MAX_ENTRIES {
@@ -217,6 +219,75 @@ impl Tool for McpSearchTools {
     }
 }
 
+/// `mcp_unload_tools`: the post-job half of the deferral pair. Removes
+/// named tools from the session surface so their schemas stop riding
+/// every subsequent turn; the model unloads as soon as a job is done
+/// instead of waiting out the idle-eviction budget.
+pub struct McpUnloadTools {
+    pub(super) surface: Arc<ToolSurface>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct UnloadInput {
+    /// Loaded tool names exactly as `mcp_load_tools` reported them
+    /// (e.g. `mcp_mock_greet`).
+    tools: Vec<String>,
+}
+
+impl Tool for McpUnloadTools {
+    fn spec(&self) -> &ToolSpec {
+        static SPEC: OnceLock<ToolSpec> = OnceLock::new();
+        SPEC.get_or_init(|| ToolSpec {
+            name: "mcp_unload_tools".to_owned(),
+            description: "Remove MCP tools from the session surface by their \
+                exact names. Call this when a job no longer needs them so \
+                their schemas stop consuming context; unloaded tools can be \
+                re-loaded later with mcp_load_tools."
+                .to_owned(),
+            parameters: crate::schema::parameters::<UnloadInput>(),
+        })
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
+    fn call(
+        &self,
+        input: Value,
+        _ctx: &ToolContext,
+    ) -> futures::future::BoxFuture<'static, Result<ToolOutput, ToolError>> {
+        let surface = Arc::clone(&self.surface);
+        Box::pin(async move {
+            let input: UnloadInput = serde_json::from_value(input)
+                .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
+            if input.tools.is_empty() {
+                return Err(ToolError::InvalidInput(
+                    "tools must name at least one loaded tool".to_owned(),
+                ));
+            }
+            if let Err(unknown) = surface.evict(&input.tools) {
+                let loaded = surface.loaded_names();
+                return Err(ToolError::InvalidInput(format!(
+                    "{unknown} is not on the session surface. Loaded tools: {}. \
+                     Use mcp_load_tools to load, never invent names.",
+                    if loaded.is_empty() {
+                        "(none)".to_owned()
+                    } else {
+                        loaded.join(", ")
+                    }
+                )));
+            }
+            Ok(ToolOutput::new(format!(
+                "Unloaded {} tool(s) from the session surface; they are gone \
+                 from the next turn on: {}.",
+                input.tools.len(),
+                input.tools.join(", ")
+            )))
+        })
+    }
+}
+
 /// `mcp_load_tools`: queues named catalog tools onto the session
 /// surface. The agent loop promotes queued tools between turns
 /// (append-only, cache-stable) and evicts them again after
@@ -241,8 +312,10 @@ impl Tool for McpLoadTools {
             description: "Load deferred MCP tools onto the session tool \
                 surface by their exact names (as shown by \
                 mcp_search_tools). Loaded tools become callable on the \
-                following turn and are evicted again after several idle \
-                turns."
+                following turn and are evicted after several idle turns, or \
+                removed sooner with mcp_unload_tools when the job is done; \
+                anything still loaded retires automatically at the next \
+                task's start."
                 .to_owned(),
             parameters: crate::schema::parameters::<LoadInput>(),
         })

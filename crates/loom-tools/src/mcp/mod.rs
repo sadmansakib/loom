@@ -13,12 +13,15 @@
 //! (network off unless declared), with a scrubbed environment.
 //!
 //! D2 is deferred: every surviving tool is cataloged but NOT registered.
-//! The model sees a short facts-block menu plus two meta-tools —
-//! `mcp_search_tools` (deterministic scoring over the catalog) and
+//! The model sees a short facts-block menu plus three meta-tools —
+//! `mcp_search_tools` (deterministic scoring over the catalog),
 //! `mcp_load_tools` (queues tools onto the session surface, which the
-//! agent loop promotes between turns and evicts after idle). Only
-//! manifest `always_load` pins attach eagerly. This keeps a 58-tool,
-//! ~55K-token five-server setup at ~0.5K upfront (docs/mcp-design.md).
+//! agent loop promotes between turns and evicts after idle), and
+//! `mcp_unload_tools` (drops tools the moment a job is done). The
+//! loop also retires every loaded tool at each new task's start
+//! (skills symmetry). Only manifest `always_load` pins attach
+//! eagerly. This keeps a 58-tool, ~55K-token five-server setup at
+//! ~0.5K upfront (docs/mcp-design.md).
 //!
 //! Phase D1 never touched the frozen default: with `EngineConfig::mcp`
 //! false (the default) no manifest is read, no process spawns, and the
@@ -37,7 +40,7 @@ mod tool;
 use std::time::Duration;
 
 pub use attach::{McpAttachment, attach_forwarded, attach_mcp};
-pub use catalog::{McpLoadTools, McpSearchTools};
+pub use catalog::{McpLoadTools, McpSearchTools, McpUnloadTools};
 pub use client::McpServerProcess;
 pub use hygiene::{sanitize_text, truncate_description};
 pub use manifest::{McpManifest, McpServerDecl, McpToolPolicy};

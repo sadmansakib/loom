@@ -170,6 +170,19 @@ impl Agent {
         }
     }
 
+    /// Task-boundary retirement (skills symmetry): tools a previous
+    /// task loaded leave the surface before this task's first compile;
+    /// the model re-loads what the new job needs via the meta-tools.
+    /// Logged like idle evictions, never emitted as protocol events.
+    pub(super) fn retire_surface_for_new_task(&self) {
+        if let Some(surface) = &self.surface {
+            let retired = surface.retire_all();
+            if !retired.is_empty() {
+                tracing::info!(tools = ?retired, "tool surface retired at task start");
+            }
+        }
+    }
+
     /// Promotes queued loads and evicts idle tools at a turn boundary.
     /// Evictions are logged, never emitted as protocol events — the
     /// event schema stays frozen.

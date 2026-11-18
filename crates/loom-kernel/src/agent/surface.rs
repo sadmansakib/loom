@@ -181,6 +181,64 @@ impl ToolSurface {
         evicted
     }
 
+    /// Removes named tools from the surface (loaded or queued), so the
+    /// next per-turn registry view drops them. Symmetric with
+    /// [`ToolSurface::queue`]: fails (with the offending name) when a
+    /// name is neither loaded nor queued, so callers fail closed
+    /// instead of half-unloading.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` with the first name that is not on the surface;
+    /// nothing is removed in that case.
+    pub fn evict(&self, names: &[String]) -> Result<(), String> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let on_surface = |name: &str| {
+            state.loaded.iter().any(|t| t.spec().name == name)
+                || state.pending.iter().any(|t| t.spec().name == name)
+        };
+        if let Some(unknown) = names.iter().find(|name| !on_surface(name)) {
+            return Err(unknown.clone());
+        }
+        state
+            .loaded
+            .retain(|tool| !names.contains(&tool.spec().name));
+        state
+            .pending
+            .retain(|tool| !names.contains(&tool.spec().name));
+        state.last_used.retain(|name, _| !names.contains(name));
+        Ok(())
+    }
+
+    /// Task-boundary retirement: drops every loaded and queued tool in
+    /// one pass, so a finished job's schemas never ride a fresh task's
+    /// compiles — the surface analog of skills retiring their bodies at
+    /// the next task's brief. Honors `evict_after_idle_turns == 0`
+    /// (the operator's never-evict pin). Returns the retired names,
+    /// for logging.
+    #[must_use]
+    pub fn retire_all(&self) -> Vec<String> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.policy.evict_after_idle_turns == 0 {
+            return Vec::new();
+        }
+        let retired: Vec<String> = state
+            .loaded
+            .iter()
+            .map(|tool| tool.spec().name.clone())
+            .collect();
+        state.loaded.clear();
+        state.pending.clear();
+        state.last_used.clear();
+        retired
+    }
+
     /// The names of currently loaded tools, in load order.
     pub fn loaded_names(&self) -> Vec<String> {
         let state = self
@@ -317,6 +375,31 @@ mod tests {
             surface.end_turn();
         }
         assert_eq!(surface.loaded_names(), vec!["mcp_a_b".to_owned()]);
+    }
+
+    #[test]
+    fn retire_all_drops_every_tool_but_honors_the_pin() {
+        let surface = ToolSurface::new(SurfacePolicy::default());
+        surface.begin_turn(1);
+        surface.queue(probe("mcp_a_b")).expect("queue");
+        surface.queue(probe("mcp_a_c")).expect("queue");
+        surface.end_turn();
+        let retired = surface.retire_all();
+        assert_eq!(retired, vec!["mcp_a_b", "mcp_a_c"]);
+        assert_eq!(surface.loaded_names(), Vec::<String>::new());
+        // Retirement ends nothing permanently: re-load is allowed.
+        surface
+            .queue(probe("mcp_a_b"))
+            .expect("re-queue after retire");
+
+        let pinned = ToolSurface::new(SurfacePolicy {
+            evict_after_idle_turns: 0,
+        });
+        pinned.begin_turn(1);
+        pinned.queue(probe("mcp_a_b")).expect("queue");
+        pinned.end_turn();
+        assert_eq!(pinned.retire_all(), Vec::<String>::new());
+        assert_eq!(pinned.loaded_names(), vec!["mcp_a_b".to_owned()]);
     }
 
     #[test]

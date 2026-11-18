@@ -194,7 +194,8 @@ pub struct KnownFacts {
     #[serde(default)]
     pub lessons: Vec<LessonIndexEntry>,
     /// Deferred MCP catalog menu (slice D2): names the attached servers'
-    /// tools and the `mcp_search_tools`/`mcp_load_tools` path to them.
+    /// tools and the `mcp_search_tools`/`mcp_load_tools`/
+    /// `mcp_unload_tools` path to them.
     /// Baked once at attach time — the snapshot is static per task, so
     /// the block stays byte-stable across turns.
     #[serde(default)]

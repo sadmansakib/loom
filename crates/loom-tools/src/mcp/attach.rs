@@ -13,7 +13,8 @@ use crate::policy::PolicyVerdict;
 
 use super::McpError;
 use super::catalog::{
-    McpCatalog, McpCatalogEntry, McpLoadTools, McpSearchTools, one_liner, render_menu,
+    McpCatalog, McpCatalogEntry, McpLoadTools, McpSearchTools, McpUnloadTools, one_liner,
+    render_menu,
 };
 use super::client::{McpServerProcess, RawTool};
 use super::hygiene::{
@@ -227,6 +228,9 @@ async fn attach_declared(
         }));
         tools.push(Arc::new(McpLoadTools {
             catalog,
+            surface: Arc::clone(surface),
+        }));
+        tools.push(Arc::new(McpUnloadTools {
             surface: Arc::clone(surface),
         }));
     }

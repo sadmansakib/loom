@@ -400,6 +400,10 @@ impl Agent {
         // evidence window for the next extension decision.
         let mut mutations_at_grant: u64 = completion.mutations;
 
+        // Task-scoped surface (skills symmetry): a new task starts free
+        // of the previous job's loaded tool schemas.
+        self.retire_surface_for_new_task();
+
         for turn in 1..=self.max_turns {
             // Single-writer lease (ADR-008): renew before spending the
             // turn, so a task longer than the TTL stays covered. A lost

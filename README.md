@@ -180,7 +180,8 @@ about, or denied via the `[policy]` verdict layer.
   next turn boundary.
 - MCP servers (`--mcp`): stdio servers declared in `.loom/mcp.toml` —
   allowlisted, tool-definition-pinned in `.loom/mcp.lock`, loaded
-  lazily via `mcp_search_tools`/`mcp_load_tools`.
+  lazily via `mcp_search_tools`/`mcp_load_tools` and dropped post-job
+  via `mcp_unload_tools` (plus idle eviction).
 - LSP semantic tools (`--lsp`): definition, references, document and
   workspace symbols, hover, diagnostics, call hierarchy, rename, format
   — via known servers (rust-analyzer, gopls, clangd, pyright,

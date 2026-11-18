@@ -468,9 +468,10 @@ fn clean_server_pins_loads_eager_and_defers() {
         .iter()
         .map(|t| t.spec().name.clone())
         .collect();
-    assert_eq!(names.len(), 3);
+    assert_eq!(names.len(), 4);
     assert!(names.contains(&"mcp_search_tools".to_string()));
     assert!(names.contains(&"mcp_load_tools".to_string()));
+    assert!(names.contains(&"mcp_unload_tools".to_string()));
     assert!(names.contains(&"mcp_mock_greet".to_string()));
 
     // The eager tool is callable end to end.
@@ -593,6 +594,7 @@ fn always_loading_everything_disables_the_meta_tools() {
     assert!(names.contains(&"mcp_mock_add".to_string()));
     assert!(!names.contains(&"mcp_search_tools".to_string()));
     assert!(!names.contains(&"mcp_load_tools".to_string()));
+    assert!(!names.contains(&"mcp_unload_tools".to_string()));
     assert!(attachment.menu.is_none());
     assert!(attachment.surface.is_none());
 }
@@ -606,15 +608,16 @@ fn deferred_tools_load_through_the_meta_tools() {
     let rt = build_runtime();
     let attachment = rt.block_on(mcp::attach_mcp(&dir, ToolBudgets::default()));
 
-    // Nothing but the two meta-tools is callable.
+    // Nothing but the meta-tools is callable.
     let names: Vec<String> = attachment
         .tools
         .iter()
         .map(|t| t.spec().name.clone())
         .collect();
-    assert_eq!(names.len(), 2);
+    assert_eq!(names.len(), 3);
     assert!(names.contains(&"mcp_search_tools".to_string()));
     assert!(names.contains(&"mcp_load_tools".to_string()));
+    assert!(names.contains(&"mcp_unload_tools".to_string()));
 
     // Search finds greet and reports near-misses honestly.
     let search = find_tool(&attachment.tools, "mcp_search_tools");
@@ -670,6 +673,29 @@ fn deferred_tools_load_through_the_meta_tools() {
     assert!(unknown.is_err());
     let error = unknown.unwrap_err();
     assert!(error.to_string().contains("unknown tool name"));
+
+    // Post-job unload: the tool leaves the surface and can re-load.
+    let unload = find_tool(&attachment.tools, "mcp_unload_tools");
+    let gone = rt
+        .block_on(unload.call(json!({"tools": ["mcp_mock_greet"]}), &context(&dir)))
+        .unwrap();
+    assert!(gone.content.contains("Unloaded 1"));
+    assert!(
+        !surface
+            .loaded_names()
+            .contains(&"mcp_mock_greet".to_string())
+    );
+    assert!(
+        surface
+            .extend_registry(&ToolRegistry::default())
+            .get("mcp_mock_greet")
+            .is_none()
+    );
+    let unknown_unload = rt.block_on(unload.call(json!({"tools": ["nope"]}), &context(&dir)));
+    assert!(unknown_unload.is_err());
+    assert!(unknown_unload.unwrap_err().to_string().contains("nope"));
+    rt.block_on(load.call(json!({"tools": ["mcp_mock_greet"]}), &context(&dir)))
+        .unwrap();
 }
 
 #[test]

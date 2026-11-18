@@ -3,7 +3,25 @@
 All notable changes to Loom. Format loosely follows Keep a Changelog; this
 project versions by iteration, not semver.
 
-## 2026-11 — Skills: personal directory and explicit TUI invocation
+## 2026-11 — MCP: post-job unload meta-tool
+
+- `feat(mcp)`: `mcp_unload_tools` completes the deferral trio — search,
+  load, and now explicit unload. A job that finishes drops its MCP tool
+  schemas from the session surface immediately instead of waiting out
+  `mcp_idle_evict_turns` (default 8) idle turns. `ToolSurface::evict`
+  (loom-kernel) removes names from loaded, queued, and usage stamps in
+  one mutex pass, fail-closed on names not on the surface; unloaded
+  tools re-load on demand. The kernel loop now retires every loaded
+  tool at the start of each new task (`ToolSurface::retire_all`,
+  honoring the `evict_after_idle_turns = 0` never-evict pin) — skills
+  symmetry: a finished job's schemas never ride a fresh task's
+  compiles, and weaker models that forget `mcp_unload_tools` leak at
+  most one task. Idle eviction remains the in-task safety net.
+  meta-tools appear only when a catalog exists (`always_load`-only
+  servers still see none), the load description and facts menu now
+  mention unload, and the frozen default is untouched.
+
+
 
 - `feat(pruning)`: skill bodies are task-scoped — loaded once per task,
   then retired to a one-line stub at the next task's brief (in-task
