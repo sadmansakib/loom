@@ -441,6 +441,8 @@ async fn run_interactive(
     // once per IDLE_REDRAW — a static screen costs no repeated draws.
     let mut need_draw = true;
     let mut last_draw = std::time::Instant::now();
+    // In-flight background `/resume`; applied by the idle loop when done.
+    let mut resuming: Option<tokio::task::JoinHandle<ResumeOutcome>> = None;
     let mut picker_state = PickerState::configured(&config);
     let mut picker_loaded = false;
     let mut last_dropped = None;
@@ -917,6 +919,35 @@ async fn run_interactive(
             need_draw = true;
         }
 
+        // Apply a finished background resume between tasks, never under a
+        // running one — the task owns the session slot until it ends.
+        if pending_task.is_none()
+            && resuming
+                .as_ref()
+                .is_some_and(tokio::task::JoinHandle::is_finished)
+            && let Some(handle) = resuming.take()
+        {
+            match handle.await {
+                Ok((id, Ok(Some((session, fresh))))) => match active.as_mut() {
+                    Some((_engine, slot)) => {
+                        *slot = session;
+                        reducer = fresh;
+                        notice = Some(format!("resumed session {id}"));
+                    }
+                    None => {
+                        notice = Some(format!("resume failed: engine closed before {id} loaded"));
+                    }
+                },
+                Ok((id, Ok(None))) => {
+                    notice = Some(format!("resume failed: unknown session {id}"));
+                }
+                Ok((_id, Err(error))) => {
+                    notice = Some(format!("resume failed: {error}"));
+                }
+                Err(_) => notice = Some("resume failed: load task panicked".into()),
+            }
+            need_draw = true;
+        }
         let covered = help
             || sessions.is_some()
             || context_open
@@ -1006,7 +1037,7 @@ async fn run_interactive(
                                 &approval_tx,
                                 &session_allow,
                                 &mut active,
-                                &mut reducer,
+                                &mut resuming,
                                 &raw,
                             )
                             .await,
@@ -1337,7 +1368,7 @@ async fn run_interactive(
                             &approval_tx,
                             &session_allow,
                             &mut active,
-                            &mut reducer,
+                            &mut resuming,
                             &session,
                         )
                         .await,
@@ -1409,7 +1440,7 @@ async fn run_interactive(
                     &approval_tx,
                     &session_allow,
                     &mut active,
-                    &mut reducer,
+                    &mut resuming,
                 )
                 .await;
                 if let Some(panel) = panel {
@@ -1452,7 +1483,7 @@ async fn run_interactive(
                                             &approval_tx,
                                             &session_allow,
                                             &mut active,
-                                            &mut reducer,
+                                            &mut resuming,
                                         )
                                         .await;
                                         if let Some(panel) = panel {
@@ -1983,14 +2014,26 @@ fn clear_live_view(
     *recent = recent::load(db_path);
 }
 
+/// What a finished background `/resume` delivers to the idle loop: the id
+/// (for notices) and either the rebuilt session + reducer, or a failure.
+type ResumeOutcome = (
+    loom_core::SessionId,
+    Result<Option<(Session, reducer::Reducer)>, String>,
+);
+
 /// Swaps the live session for a recorded one so the next task continues it.
+///
+/// The transcript load and reducer replay reparse every item and event — a
+/// multi-day session is big enough to stall the render loop — so that work
+/// runs on a blocking thread and the idle loop applies it when it finishes.
+/// Only the fast engine open happens inline.
 async fn resume_session(
     config: &EngineConfig,
     overrides: loom_core::EngineOverrides,
     requests: &tokio::sync::mpsc::UnboundedSender<approval::Request>,
     session_allow: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     active: &mut Option<(Engine, Session)>,
-    reducer: &mut reducer::Reducer,
+    resuming: &mut Option<tokio::task::JoinHandle<ResumeOutcome>>,
     raw: &str,
 ) -> String {
     let Ok(id) = raw.parse::<loom_core::SessionId>() else {
@@ -2002,22 +2045,27 @@ async fn resume_session(
             Err(error) => return format!("resume failed: {error}"),
         }
     }
-    let Some((engine, session_slot)) = active.as_mut() else {
-        return "resume failed: no engine open".into();
-    };
-    match engine.load_session(&id) {
-        Ok(Some(session)) => {
-            let events = loom_core::store::SqliteStore::open(&config.db_path)
-                .and_then(|store| store.load_events(&id))
-                .unwrap_or_default();
-            *reducer = crate::reducer::Reducer::default();
-            reducer.restore_session_with_events(&session, &events);
-            *session_slot = session;
-            format!("resumed session {id}")
-        }
-        Ok(None) => format!("resume failed: unknown session {id}"),
-        Err(error) => format!("resume failed: {error}"),
+    if resuming.is_some() {
+        return "a resume is already loading".into();
     }
+    let db_path = config.db_path.clone();
+    *resuming = Some(tokio::task::spawn_blocking(move || {
+        // `Engine::load_session` is a plain store read, so this does the
+        // same reads directly; error text is built here to stay `Send`.
+        let outcome = (|| {
+            let store =
+                loom_core::store::SqliteStore::open(&db_path).map_err(|e| format!("{e}"))?;
+            let Some(session) = store.load(&id).map_err(|e| format!("{e}"))? else {
+                return Ok(None);
+            };
+            let events = store.load_events(&id).unwrap_or_default();
+            let mut fresh = crate::reducer::Reducer::default();
+            fresh.restore_session_with_events(&session, &events);
+            Ok(Some((session, fresh)))
+        })();
+        (id, outcome)
+    }));
+    format!("resuming session {id}…")
 }
 
 /// What a `/rewind IDX --restore|--to-start` did, for the notice line.
@@ -2170,7 +2218,7 @@ async fn rewind_action(
     requests: &tokio::sync::mpsc::UnboundedSender<approval::Request>,
     session_allow: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     active: &mut Option<(Engine, Session)>,
-    reducer: &mut reducer::Reducer,
+    resuming: &mut Option<tokio::task::JoinHandle<ResumeOutcome>>,
 ) -> (Option<scene_views::InfoPanel>, String) {
     let Some((_, session)) = active.as_ref() else {
         return (None, "no session yet · send a task first".into());
@@ -2238,7 +2286,7 @@ async fn rewind_action(
                 requests,
                 session_allow,
                 active,
-                reducer,
+                resuming,
                 &new_id.to_string(),
             )
             .await;
