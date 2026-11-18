@@ -38,13 +38,7 @@ use loom_core::kernel::store::{SessionStore, StartCheckpoint};
 use loom_core::kernel::transcript::{Item, ItemIndex};
 
 use crate::args::RewindArgs;
-
-/// One row of the boundary listing: an index where a fork may cut.
-struct Boundary {
-    index: u32,
-    kind: String,
-    head: String,
-}
+use loom_core::kernel::rewind::{self, RewindBoundary};
 
 /// Lists rewind boundaries for `args.session`, or forks it at `--at`.
 pub fn run(args: &RewindArgs) -> anyhow::Result<ExitCode> {
@@ -68,7 +62,7 @@ pub(crate) fn rewind(args: &RewindArgs) -> anyhow::Result<Option<SessionId>> {
         .load(&id)
         .context("loading the session")?
         .with_context(|| format!("unknown session {id} (see `loom sessions`)"))?;
-    let boundaries = boundary_rows(&session);
+    let boundaries = rewind::boundaries(&session);
     let tip = u32::try_from(session.transcript.len()).unwrap_or(u32::MAX);
     let checkpoint = store
         .start_checkpoint(&id)
@@ -247,53 +241,11 @@ fn summarize_commands(commands: &[loom_core::kernel::tool::CommandEffect]) -> St
     }
 }
 
-/// Walks the transcript, collecting the indices a fork may cut at: every
-/// user message (drop that attempt entirely) and every assistant turn
-/// (drop from that turn on). Tool results never start a boundary.
-fn boundary_rows(session: &Session) -> Vec<Boundary> {
-    let mut rows = Vec::new();
-    let mut turn = 0;
-    for (index, item) in session.transcript.iter().enumerate() {
-        // `Item` is non_exhaustive; future kinds start no boundary
-        // until proven otherwise (tool results included).
-        #[allow(clippy::wildcard_enum_match_arm)]
-        match item {
-            Item::User { text } => rows.push(Boundary {
-                index: u32::try_from(index).unwrap_or(u32::MAX),
-                kind: "user".to_owned(),
-                head: head_line(text),
-            }),
-            Item::Assistant(message) => {
-                turn += 1;
-                let raw = if message.content.trim().is_empty() {
-                    format!("[{} tool call(s)]", message.tool_calls.len())
-                } else {
-                    message.content.clone()
-                };
-                rows.push(Boundary {
-                    index: u32::try_from(index).unwrap_or(u32::MAX),
-                    kind: format!("turn {turn}"),
-                    head: head_line(&raw),
-                });
-            }
-            _ => {}
-        }
-    }
-    rows
-}
-
-/// First non-empty line of `raw`, capped to keep the table readable.
-fn head_line(raw: &str) -> String {
-    let Some(first) = raw.lines().find(|line| !line.trim().is_empty()) else {
-        return "(no text)".to_owned();
-    };
-    if first.chars().count() > 48 {
-        let head: String = first.chars().take(45).collect();
-        format!("{head}...")
-    } else {
-        first.to_owned()
-    }
-}
+// Walks the transcript, collecting the indices a fork may cut at:
+// every user message (drop that attempt entirely) and every assistant
+// turn (drop from that turn on). Tool results never start a boundary.
+// Shared with the TUI and `loom chat` via
+// `loom_core::kernel::rewind::boundaries`.
 
 /// The distinct files the items from `from` to the tip touched, from
 /// recorded effects only — never inferred (ADR-012).
@@ -323,7 +275,7 @@ fn files_dropped(session: &Session, from: u32) -> String {
 fn print_boundaries(
     id: &SessionId,
     tip: u32,
-    rows: &[Boundary],
+    rows: &[RewindBoundary],
     session: &Session,
     checkpoint: Option<&StartCheckpoint>,
 ) {

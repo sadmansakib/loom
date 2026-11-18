@@ -1372,6 +1372,31 @@ async fn run_interactive(
             };
             // The palette owns ↑/↓/Enter/Esc while the composer holds a
             // `/` command; every other key falls through and keeps typing.
+            // `/rewind IDX` takes an argument the palette would drop, so
+            // intercept Enter before the palette can run a bare command.
+            let mut rewind_handled = false;
+            if matches!(
+                &event,
+                Event::Key(key) if key.code == KeyCode::Enter && input.text.trim().starts_with("/rewind")
+            ) {
+                rewind_handled = true;
+                let (panel, message) = rewind_action(
+                    &input.text,
+                    &config,
+                    &approval_tx,
+                    &session_allow,
+                    &mut active,
+                    &mut reducer,
+                )
+                .await;
+                if let Some(panel) = panel {
+                    info = Some(panel);
+                }
+                notice = Some(message);
+                input.text.clear();
+                input.cursor = 0;
+                palette_selected = 0;
+            }
             let handled_by_palette = if let (Event::Key(key), true) =
                 (&event, palette::is_open(&input.text))
             {
@@ -1397,6 +1422,21 @@ async fn run_interactive(
                                                 Some("no session yet · send a task first".into());
                                         }
                                     },
+                                    palette::Action::Rewind => {
+                                        let (panel, message) = rewind_action(
+                                            "/rewind",
+                                            &config,
+                                            &approval_tx,
+                                            &session_allow,
+                                            &mut active,
+                                            &mut reducer,
+                                        )
+                                        .await;
+                                        if let Some(panel) = panel {
+                                            info = Some(panel);
+                                        }
+                                        notice = Some(message);
+                                    }
                                     palette::Action::Help => help = true,
                                     palette::Action::Sessions => {
                                         let mut screen =
@@ -1608,6 +1648,7 @@ async fn run_interactive(
             };
             if !handled_by_help
                 && !handled_by_info
+                && !rewind_handled
                 && !handled_by_palette
                 && !handled_by_sessions
                 && !handled_by_context
@@ -1955,6 +1996,75 @@ async fn resume_session(
     }
 }
 
+/// `/rewind`: list the fork boundaries of the live session, or fork at
+/// `IDX` and swap the view onto the fork. The original session is never
+/// touched — rewind is a copy (`docs/rewind-design.md`).
+async fn rewind_action(
+    text: &str,
+    config: &EngineConfig,
+    requests: &tokio::sync::mpsc::UnboundedSender<approval::Request>,
+    session_allow: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    active: &mut Option<(Engine, Session)>,
+    reducer: &mut reducer::Reducer,
+) -> (Option<scene_views::InfoPanel>, String) {
+    let Some((_, session)) = active.as_ref() else {
+        return (None, "no session yet · send a task first".into());
+    };
+    let rows = loom_core::kernel::rewind::boundaries(session);
+    let mut words = text.split_whitespace();
+    words.next(); // the command itself
+    let Some(arg) = words.next() else {
+        return (
+            Some(scene_views::rewind_panel(&rows)),
+            format!("{} boundaries · /rewind IDX forks", rows.len()),
+        );
+    };
+    let Ok(index) = arg.parse::<u32>() else {
+        return (
+            None,
+            format!("`{arg}` is not a boundary index · bare /rewind lists them"),
+        );
+    };
+    let Some(boundary) = rows.iter().find(|row| row.index == index) else {
+        return (
+            None,
+            format!("boundary {index} is not a cut point · bare /rewind lists them"),
+        );
+    };
+    let new_id = loom_core::SessionId::new();
+    let fork = loom_core::store::SqliteStore::open(&config.db_path).and_then(|store| {
+        store.fork(
+            &session.id,
+            loom_core::kernel::transcript::ItemIndex::from(boundary.index),
+            &new_id,
+        )
+    });
+    match fork {
+        Ok(_) => {
+            // The engine is already open; resume swaps the live handle
+            // onto the fork and rebuilds the thread from its events.
+            let message = resume_session(
+                config,
+                loom_core::EngineOverrides::default(),
+                requests,
+                session_allow,
+                active,
+                reducer,
+                &new_id.to_string(),
+            )
+            .await;
+            (
+                None,
+                format!(
+                    "forked at {} ({}) · {message}",
+                    boundary.index, boundary.kind
+                ),
+            )
+        }
+        Err(error) => (None, format!("rewind failed: {error}")),
+    }
+}
+
 async fn open_engine(
     config: &EngineConfig,
     overrides: loom_core::EngineOverrides,
@@ -2066,6 +2176,7 @@ mod tests {
             "/sidebar",
             "/profile",
             "/stats",
+            "/rewind",
             "/help",
             "/quit",
         ] {

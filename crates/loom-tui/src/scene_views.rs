@@ -1078,6 +1078,42 @@ pub(crate) fn stats_panel(stats: &loom_core::kernel::analytics::SessionStats) ->
     }
 }
 
+/// The boundary listing `loom rewind` prints, as a panel: the indices
+/// a fork may cut at, plus the fork command form.
+pub(crate) fn rewind_panel(rows: &[loom_core::kernel::rewind::RewindBoundary]) -> InfoPanel {
+    let mut lines = vec![Line::from(Span::styled(
+        "the fork keeps [0, IDX) · the original session stays intact",
+        fg(theme::DIM),
+    ))];
+    let shown = rows.len().min(20);
+    for row in &rows[..shown] {
+        lines.push(Line::from(vec![
+            Span::styled(format!("{:>3} ", row.index), fg(theme::AMBER)),
+            Span::styled(format!("{:<9}", row.kind), fg(theme::DIM)),
+            Span::styled(row.head.clone(), fg(theme::IVORY)),
+        ]));
+    }
+    if rows.len() > shown {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "… {} more · /rewind IDX accepts any listed index",
+                rows.len() - shown
+            ),
+            fg(theme::DIM),
+        )));
+    }
+    if rows.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "no boundaries yet · the transcript has no user or assistant items",
+            fg(theme::DIM),
+        )));
+    }
+    InfoPanel {
+        title: "Rewind boundaries".into(),
+        lines,
+    }
+}
+
 pub(crate) fn draw_info_box(frame: &mut Frame<'_>, area: Rect, panel: &InfoPanel) {
     let height = (u16::try_from(panel.lines.len()).unwrap_or(u16::MAX - 2) + 2).min(area.height);
     let modal = crate::modal::centered(area, height);

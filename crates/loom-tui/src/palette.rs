@@ -82,6 +82,10 @@ pub const COMMANDS: &[Command] = &[
         blurb: "turns, tool calls and repeats for this session",
     },
     Command {
+        name: "/rewind",
+        blurb: "list fork boundaries · /rewind IDX forks there",
+    },
+    Command {
         name: "/help",
         blurb: "keys and help",
     },
@@ -110,6 +114,7 @@ pub(crate) enum Action {
     Sidebar,
     Profile,
     Stats,
+    Rewind,
     Help,
     Quit,
     Compare,
@@ -135,6 +140,7 @@ pub(crate) fn action_for(name: &str) -> Option<Action> {
         "/sidebar" => Action::Sidebar,
         "/profile" => Action::Profile,
         "/stats" => Action::Stats,
+        "/rewind" => Action::Rewind,
         "/help" => Action::Help,
         "/quit" => Action::Quit,
         "/compare" => Action::Compare,

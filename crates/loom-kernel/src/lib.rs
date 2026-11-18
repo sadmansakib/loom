@@ -18,6 +18,7 @@ pub mod event;
 pub mod id;
 pub mod lessons;
 pub mod model;
+pub mod rewind;
 pub mod session;
 mod session_data;
 pub mod store;
