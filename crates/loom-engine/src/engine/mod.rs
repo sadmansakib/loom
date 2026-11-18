@@ -95,6 +95,10 @@ pub struct Engine {
     /// name and whether spawn/handshake/`tools/list` succeeded. Empty
     /// when MCP is off or no manifest declares servers.
     mcp_servers: Vec<(String, bool)>,
+    /// Deferred (cataloged but unregistered) MCP tools across all
+    /// servers at open time. Zero when MCP is off or every tool is an
+    /// eager `always_load` pin.
+    mcp_deferred: usize,
     /// Operator `/context` pin/drop sets shared with the pruning
     /// compiler. `None` for a bare loop or a caller-supplied compiler —
     /// both have no pruning decisions to steer.

@@ -42,6 +42,7 @@ async fn routing_picks_the_tier_agent_and_surfaces_the_choice() {
         notices_flushed: std::sync::OnceLock::new(),
         events: None,
         mcp_servers: Vec::new(),
+        mcp_deferred: 0,
         prune_ops: None,
     };
 

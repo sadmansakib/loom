@@ -17,6 +17,15 @@ project versions by iteration, not semver.
   symmetry: a finished job's schemas never ride a fresh task's
   compiles, and weaker models that forget `mcp_unload_tools` leak at
   most one task. Idle eviction remains the in-task safety net.
+
+- the `/tools` TUI screen now shows the surface: a deferred-catalog
+  count line, a "LOADED ON THE SURFACE" block (live pull via
+  `Engine::mcp_loaded_tools`/`mcp_deferred_count`, capped at 8 names
+  plus overflow), and a loaded count in the footer — hidden until a
+  session attaches. Meta-tool calls still render as ordinary tool
+  calls, and `r` still reloads the manifest without respawning:
+  mid-session re-attach remains an engine reopen by design (spawn,
+  trust, and lockfile pinning all happen at open).
   meta-tools appear only when a catalog exists (`always_load`-only
   servers still see none), the load description and facts menu now
   mention unload, and the frozen default is untouched.

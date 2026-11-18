@@ -183,6 +183,16 @@ impl Agent {
         }
     }
 
+    /// Names of the MCP tools currently on the session surface, in
+    /// load order. Empty when this loop has no surface (MCP off or a
+    /// read-only run) or nothing is loaded.
+    #[must_use]
+    pub fn loaded_tool_names(&self) -> Vec<String> {
+        self.surface
+            .as_ref()
+            .map_or_else(Vec::new, |surface| surface.loaded_names())
+    }
+
     /// Promotes queued loads and evicts idle tools at a turn boundary.
     /// Evictions are logged, never emitted as protocol events — the
     /// event schema stays frozen.

@@ -54,6 +54,10 @@ pub struct McpAttachment {
     /// tools may still have been filtered or deferred). Frontends show
     /// this as connection status; failures stay tracing-only here.
     pub servers: Vec<(String, bool)>,
+    /// How many tools landed in the deferred catalog (post-dedup):
+    /// the number the TUI shows next to the server list. Eager pins
+    /// and the meta-tools are not counted.
+    pub deferred_count: usize,
 }
 
 /// Attaches every manifest server: spawn, handshake, `tools/list`,
@@ -213,6 +217,7 @@ async fn attach_declared(
         eager.iter().map(|s| s.model_name.clone()).collect();
     deferred.retain(|entry| taken.insert(entry.model_name.clone()));
 
+    let deferred_count = deferred.len();
     let menu = (!deferred.is_empty()).then(|| render_menu(&deferred));
     let surface = (!deferred.is_empty()).then(|| {
         Arc::new(ToolSurface::new(SurfacePolicy {
@@ -242,6 +247,7 @@ async fn attach_declared(
         menu,
         surface,
         servers,
+        deferred_count,
     }
 }
 

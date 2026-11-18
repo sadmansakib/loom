@@ -473,6 +473,8 @@ fn clean_server_pins_loads_eager_and_defers() {
     assert!(names.contains(&"mcp_load_tools".to_string()));
     assert!(names.contains(&"mcp_unload_tools".to_string()));
     assert!(names.contains(&"mcp_mock_greet".to_string()));
+    // Only "add" stayed deferred; the count feeds the TUI surface row.
+    assert_eq!(attachment.deferred_count, 1);
 
     // The eager tool is callable end to end.
     let greet = find_tool(&attachment.tools, "mcp_mock_greet");

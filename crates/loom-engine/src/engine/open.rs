@@ -498,6 +498,7 @@ impl Engine {
             notices_flushed: std::sync::OnceLock::new(),
             events,
             mcp_servers: mcp.servers,
+            mcp_deferred: mcp.deferred_count,
             prune_ops: operator_ops,
         })
     }
@@ -510,6 +511,24 @@ impl Engine {
     #[must_use]
     pub fn mcp_servers(&self) -> &[(String, bool)] {
         &self.mcp_servers
+    }
+
+    /// Deferred MCP tools at open time: cataloged for the
+    /// `mcp_search_tools`/`mcp_load_tools` meta-tools, never in the
+    /// frozen registry. Zero when MCP is off.
+    #[must_use]
+    pub fn mcp_deferred_count(&self) -> usize {
+        self.mcp_deferred
+    }
+
+    /// Live snapshot of the MCP session surface: tool names currently
+    /// loaded (promoted by `mcp_load_tools`, not yet unloaded,
+    /// retired, or evicted). Empty when MCP is off or the run is
+    /// read-only. Pull model — the loop emits no protocol events for
+    /// surface changes (frozen schema).
+    #[must_use]
+    pub fn mcp_loaded_tools(&self) -> Vec<String> {
+        self.agent.loaded_tool_names()
     }
 
     /// Pins a tool result (`/context` `p`): no later prune pass stubs
