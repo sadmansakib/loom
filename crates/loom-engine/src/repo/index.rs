@@ -14,19 +14,38 @@ use super::consts::{
 };
 use super::scan::truncate_utf8_head;
 
-/// Indexes `.agents/skills/*.md` (iteration 5): name = file stem,
-/// description = first non-empty line stripped of heading syntax, bounded.
+/// Indexes the user's personal skills directory (primary, when configured)
+/// and the workspace's `.agents/skills/` (neutral fallback): name = file
+/// stem, description = first non-empty line stripped of heading syntax,
+/// bounded.
 ///
 /// Infallible like the rest of the scan: a missing or unreadable directory
 /// degrades to an empty index, which renders nothing. Two file shapes
 /// count: flat `<name>.md` and `<name>/SKILL.md` (Agent Skills
 /// convention) — the flat file wins a same-name collision because it is
-/// what `load_skill` serves first.
-pub(crate) fn scan_skills(root: &Path) -> Vec<SkillIndexEntry> {
-    let dir = SKILLS_DIR
+/// what `load_skill` serves first. A same-name skill in the personal
+/// directory wins over the workspace one for the same reason: it is what
+/// `load_skill` serves first.
+pub(crate) fn scan_skills(root: &Path, native: Option<&Path>) -> Vec<SkillIndexEntry> {
+    let workspace = SKILLS_DIR
         .iter()
         .fold(root.to_path_buf(), |p, part| p.join(part));
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    let mut skills = native.map_or_else(Vec::new, scan_skills_dir);
+    let native_names: BTreeSet<String> = skills.iter().map(|e| e.name.clone()).collect();
+    skills.extend(
+        scan_skills_dir(&workspace)
+            .into_iter()
+            .filter(|e| !native_names.contains(&e.name)),
+    );
+    skills.sort_by(|a, b| a.name.cmp(&b.name));
+    skills.truncate(SKILLS_MAX_FILES);
+    skills
+}
+
+/// Scans one skills directory into index entries (flat files and
+/// `<name>/SKILL.md` directories, flat winning collisions).
+fn scan_skills_dir(dir: &Path) -> Vec<SkillIndexEntry> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut flat: Vec<SkillIndexEntry> = Vec::new();
@@ -67,8 +86,6 @@ pub(crate) fn scan_skills(root: &Path) -> Vec<SkillIndexEntry> {
     let flat_names: BTreeSet<String> = flat.iter().map(|e| e.name.clone()).collect();
     let mut skills = flat;
     skills.extend(nested.into_iter().filter(|e| !flat_names.contains(&e.name)));
-    skills.sort_by(|a, b| a.name.cmp(&b.name));
-    skills.truncate(SKILLS_MAX_FILES);
     skills
 }
 

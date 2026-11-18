@@ -525,7 +525,10 @@ pub(crate) fn engine_config_from(
     // plain loop, so each feature is off there (flag asked for and
     // ignored prints a note).
     let symbols = bare_gated(flags.symbols, "symbols", bare_arm);
-    let skills = bare_gated(flags.skills, "skills", bare_arm);
+    // Skills are default-on (the model-driven half of dual invocation:
+    // facts menu + `load_skill`); the bare arm strips them like every
+    // feature seam, keeping the frozen protocol byte-identical.
+    let skills = !bare_arm;
     let lessons = bare_gated(flags.lessons, "lessons", bare_arm);
     let mcp = bare_gated(flags.mcp, "mcp", bare_arm);
     let lsp = bare_gated(flags.lsp, "lsp", bare_arm);
@@ -587,6 +590,7 @@ pub(crate) fn engine_config_from(
         symbols,
         git,
         skills,
+        native_skills_dir: Some(loom_core::paths::skills_dir()),
         lessons,
         mcp,
         lsp,

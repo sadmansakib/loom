@@ -71,3 +71,16 @@ pub fn config_dir() -> PathBuf {
 pub fn global_instructions_path() -> PathBuf {
     config_dir().join("AGENTS.md")
 }
+
+/// Suggested root of the user's personal skills directory, the primary
+/// skills source when skills are enabled (the workspace's neutral
+/// `.agents/skills/` is the fallback).
+///
+/// Same ADR-008 shape as [`global_instructions_path`]: the engine never
+/// resolves this itself — the frontend passes the path via
+/// `EngineConfig::native_skills_dir`, so the frozen eval suite stays
+/// hermetic.
+#[must_use]
+pub fn skills_dir() -> PathBuf {
+    config_dir().join("skills")
+}

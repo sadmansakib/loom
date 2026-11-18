@@ -78,6 +78,7 @@ pub(crate) fn compose_scout(
         symbols: false,
         git: false,
         skills: false,
+        native_skills_dir: None,
         lessons: false,
         mcp: false,
         lsp: false,

@@ -66,7 +66,8 @@ pub struct TuiArgs {
     #[arg(long)]
     pub git: bool,
 
-    /// Enable project skills (`.agents/skills/*.md`, `load_skill`).
+    /// No-op: skills are on by default (kept so existing invocations
+    /// keep parsing).
     #[arg(long)]
     pub skills: bool,
 

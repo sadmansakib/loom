@@ -261,7 +261,11 @@ impl Engine {
             register_tool(
                 &mut registry,
                 "load_skill",
-                Box::new(loom_tools::LoadSkillTool::default().with_budgets(config.budgets)),
+                Box::new(
+                    loom_tools::LoadSkillTool::default()
+                        .with_budgets(config.budgets)
+                        .with_native_dir(config.native_skills_dir.clone()),
+                ),
             )?;
         }
         // Slice D (iteration 6): MCP servers over stdio. Opt-in via
@@ -308,6 +312,12 @@ impl Engine {
         let facts = (!overrides.bare_loop).then(|| {
             crate::repo::FsFactsSource::new(workspace.clone())
                 .with_skills(config.skills && !overrides.bare_loop)
+                .with_native_skills_dir(
+                    config
+                        .native_skills_dir
+                        .clone()
+                        .filter(|_| config.skills && !overrides.bare_loop),
+                )
                 .with_lessons(config.lessons && !overrides.bare_loop)
                 .with_mcp_menu(if read_only { None } else { mcp.menu.clone() })
                 .with_lsp_menu(if read_only { None } else { lsp.menu.clone() })

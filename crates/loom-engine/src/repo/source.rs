@@ -15,6 +15,7 @@ use super::scan::scan;
 pub struct FsFactsSource {
     root: PathBuf,
     skills: bool,
+    native_skills_dir: Option<PathBuf>,
     lessons: bool,
     mcp_menu: Option<String>,
     lsp_menu: Option<String>,
@@ -27,6 +28,7 @@ impl FsFactsSource {
         Self {
             root: root.into(),
             skills: false,
+            native_skills_dir: None,
             lessons: false,
             mcp_menu: None,
             lsp_menu: None,
@@ -40,6 +42,15 @@ impl FsFactsSource {
     #[must_use]
     pub fn with_skills(mut self, enabled: bool) -> Self {
         self.skills = enabled;
+        self
+    }
+
+    /// Sets the user's personal skills directory, scanned as the primary
+    /// source before the workspace's neutral `.agents/skills/` (same-name
+    /// personal skills win). `None` keeps the workspace-only behavior.
+    #[must_use]
+    pub fn with_native_skills_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.native_skills_dir = dir;
         self
     }
 
@@ -82,7 +93,7 @@ impl FactsSource for FsFactsSource {
     fn scan(&self) -> KnownFacts {
         let mut facts = scan(&self.root);
         if self.skills {
-            facts.skills = scan_skills(&self.root);
+            facts.skills = scan_skills(&self.root, self.native_skills_dir.as_deref());
         }
         if self.lessons {
             facts.lessons = scan_lessons(&self.root);

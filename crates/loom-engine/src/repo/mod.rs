@@ -173,7 +173,7 @@ mod tests {
         )
         .unwrap();
 
-        let entries = scan_skills(root);
+        let entries = scan_skills(root, None);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].name, "release");
         assert!(entries[0].description.contains("Release checklist"));
@@ -194,7 +194,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(scan_skills(root).len(), 0);
+        assert_eq!(scan_skills(root, None).len(), 0);
     }
 
     #[test]
@@ -206,10 +206,30 @@ mod tests {
         fs::write(skills.join("both.md"), "flat").unwrap();
         fs::write(skills.join("both").join("SKILL.md"), "dir").unwrap();
 
-        let entries = scan_skills(root);
+        let entries = scan_skills(root, None);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "both");
         assert_eq!(entries[0].description, "flat");
+    }
+
+    #[test]
+    fn scan_skills_native_dir_is_primary_fallback_workspace() {
+        let dir = tempdir();
+        let root = dir.path();
+        let skills = root.join(".agents").join("skills");
+        fs::create_dir_all(&skills).unwrap();
+        fs::write(skills.join("release.md"), "# Workspace release\n").unwrap();
+        let native = tempdir();
+        fs::write(native.path().join("release.md"), "# Personal release\n").unwrap();
+        fs::write(native.path().join("deploy.md"), "# Personal deploy\n").unwrap();
+
+        // Personal same-name skill wins; workspace-only names still load.
+        let entries = scan_skills(root, Some(native.path()));
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "deploy");
+        assert!(entries[0].description.contains("Personal deploy"));
+        assert_eq!(entries[1].name, "release");
+        assert!(entries[1].description.contains("Personal release"));
     }
 
     #[test]

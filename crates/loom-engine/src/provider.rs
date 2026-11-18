@@ -427,6 +427,7 @@ pub fn one_shot_provider(
         symbols: false,
         git: false,
         skills: false,
+        native_skills_dir: None,
         lessons: false,
         mcp: false,
         lsp: false,

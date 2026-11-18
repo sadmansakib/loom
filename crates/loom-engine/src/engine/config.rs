@@ -177,14 +177,26 @@ pub struct EngineConfig {
     /// unchanged until a frontend opts in. Read-only porcelain over the
     /// same bounded sandbox exec path `run_command` uses.
     pub git: bool,
-    /// On-demand skills index (iteration 5): when false (the default)
-    /// the facts block carries no skills menu and `load_skill` stays out
-    /// of the registry — the frozen SWE-bench protocol and every
-    /// existing frontend are unchanged until a frontend opts in. When
-    /// set, `.agents/skills/*.md` is indexed into the facts block and
-    /// `load_skill` serves bodies on demand. The bare-loop baseline
-    /// never carries it.
+    /// On-demand skills index (iteration 5): when false the facts
+    /// block carries no skills menu and `load_skill` stays out of the
+    /// registry. Loom's CLI and TUI turn it on by default (dual
+    /// invocation: model-driven `load_skill` plus the TUI's
+    /// `/skill`); the engine default stays false so the frozen
+    /// SWE-bench protocol and bare frontends are unchanged until a
+    /// frontend opts in. When set, the personal skills directory
+    /// (see [`Self::native_skills_dir`]) and `.agents/skills/` are
+    /// indexed into the facts block and `load_skill` serves bodies on
+    /// demand. The bare-loop baseline never carries it.
     pub skills: bool,
+    /// Personal skills directory, the primary source when [`Self::skills`]
+    /// is set: the frontend resolves it (Loom's is
+    /// `loom_core::paths::skills_dir` — `$LOOM_CONFIG_DIR/skills` →
+    /// `$XDG_CONFIG_HOME/loom/skills` → `$HOME/.config/loom/skills`); the
+    /// engine never reads the environment itself (ADR-008), so the frozen
+    /// suite stays hermetic. `None` (the default) keeps the
+    /// workspace-only behavior; same-name personal skills win over
+    /// `.agents/skills/` ones.
+    pub native_skills_dir: Option<std::path::PathBuf>,
     /// Evidence-gated failure-to-fix lessons (roadmap item 20.4): when
     /// false (the default) the facts block carries no lessons and no
     /// `.loom/lessons.json` is read — the frozen SWE-bench protocol and
@@ -260,6 +272,7 @@ pub(crate) fn test_config() -> EngineConfig {
         symbols: false,
         git: false,
         skills: false,
+        native_skills_dir: None,
         lessons: false,
         mcp: false,
         lsp: false,

@@ -336,7 +336,10 @@ fn default_config(
         background_commands: true,
         symbols: false,
         git: false,
-        skills: false,
+        skills: true,
+        // Personal skills dir, primary source; skills are default-on,
+        // so this is live from the first launch.
+        native_skills_dir: Some(loom_core::paths::skills_dir()),
         lessons: false,
         // The `/tools` screen shows live per-server attach status and the
         // wireframe's MCP section, so the TUI turns MCP on. Attach is
@@ -1514,6 +1517,28 @@ async fn run_interactive(
                 input.cursor = 0;
                 palette_selected = 0;
             }
+            // `/skill NAME [prompt]` carries an argument the palette
+            // would drop, so it gets the same pre-palette Enter
+            // intercept as `/rewind`.
+            let mut skill_handled = false;
+            if matches!(
+                &event,
+                Event::Key(key) if key.code == KeyCode::Enter
+                    && input.text.trim().starts_with("/skill")
+            ) {
+                skill_handled = true;
+                let (task, message) = skill_action(&input.text, &config);
+                if let Some(task) = task {
+                    // The transcript shows what the user typed; the
+                    // expanded instruction is what the model receives.
+                    pending_display_prompt = Some(input.text.trim().to_owned());
+                    pending_task = Some(task);
+                }
+                notice = Some(message);
+                input.text.clear();
+                input.cursor = 0;
+                palette_selected = 0;
+            }
             let handled_by_palette = if let (Event::Key(key), true) =
                 (&event, palette::is_open(&input.text))
             {
@@ -1539,6 +1564,14 @@ async fn run_interactive(
                                                 Some("no session yet · send a task first".into());
                                         }
                                     },
+                                    palette::Action::Skill => {
+                                        // Unreachable in practice — the
+                                        // `/skill` intercept above clears
+                                        // the composer first — but the
+                                        // dispatch must stay total.
+                                        let (_, message) = skill_action("/skill", &config);
+                                        notice = Some(message);
+                                    }
                                     palette::Action::Rewind => {
                                         let (panel, message) = rewind_action(
                                             "/rewind",
@@ -1759,6 +1792,7 @@ async fn run_interactive(
             if !handled_by_help
                 && !handled_by_info
                 && !rewind_handled
+                && !skill_handled
                 && !handled_by_palette
                 && !handled_by_sessions
                 && !handled_by_context
@@ -2304,6 +2338,49 @@ fn fork_session(
 /// `--recover [ID]` lists the state saved before every restore, or puts
 /// one back — the inverse of both tree flags. The original session is
 /// never touched — rewind is a copy (`docs/rewind-design.md`).
+/// Handles `/skill NAME [prompt]` — the explicit half of the skills
+/// seam (the model-driven half is the facts menu + `load_skill`).
+///
+/// The submitted task tells the model to load the named skill first, so
+/// the load rides the normal tool path — budgets, telemetry, the same
+/// confinement — instead of the TUI reading skill files behind the
+/// engine's back. Bare `/skill` shows usage plus the on-disk menu.
+fn skill_action(text: &str, config: &EngineConfig) -> (Option<String>, String) {
+    if !config.skills {
+        return (None, "skills are off · restart with --skills".to_owned());
+    }
+    let mut words = text.split_whitespace();
+    words.next(); // the command itself
+    let Some(name) = words.next() else {
+        let names = loom_core::tools::skills::menu_names(
+            config.native_skills_dir.as_deref(),
+            &config.workspace,
+        );
+        let listing = if names.is_empty() {
+            "none found — add one under .agents/skills/ or the personal \
+             skills directory (~/.config/loom/skills/)"
+                .to_owned()
+        } else {
+            format!("skills: {}", names.join(", "))
+        };
+        return (None, format!("usage: /skill NAME [prompt] · {listing}"));
+    };
+    let rest: Vec<&str> = words.collect();
+    let task = if rest.is_empty() {
+        format!(
+            "Load the `{name}` skill now (call load_skill with name \"{name}\"), \
+             then follow its instructions."
+        )
+    } else {
+        format!(
+            "Load the `{name}` skill now (call load_skill with name \"{name}\"), \
+             then follow its instructions for: {}",
+            rest.join(" ")
+        )
+    };
+    (Some(task), format!("loading skill `{name}`…"))
+}
+
 async fn rewind_action(
     text: &str,
     config: &EngineConfig,
@@ -2914,6 +2991,31 @@ mod tests {
         assert!(config.mcp, "the /tools screen reports live MCP status");
         assert!(!config.lsp);
         assert!(!config.autofix);
+    }
+
+    #[test]
+    fn skill_action_builds_a_load_first_task() {
+        let mut config = default_config(None, None, None, None, None).unwrap();
+        config.skills = true;
+        config.workspace = std::env::temp_dir();
+
+        let (task, message) = skill_action("/skill deploy ship it now", &config);
+        let task = task.expect("a load-first task");
+        assert!(task.contains("load_skill"), "{task}");
+        assert!(task.contains("\"deploy\""), "{task}");
+        assert!(task.contains("ship it now"), "{task}");
+        assert_eq!(message, "loading skill `deploy`…");
+
+        // Bare /skill shows usage; the menu line varies with the disk.
+        let (task, message) = skill_action("/skill", &config);
+        assert!(task.is_none());
+        assert!(message.contains("usage: /skill NAME [prompt]"), "{message}");
+
+        // The gate mirrors the engine's: no --skills, no explicit run.
+        config.skills = false;
+        let (task, message) = skill_action("/skill deploy", &config);
+        assert!(task.is_none());
+        assert!(message.contains("--skills"), "{message}");
     }
 
     #[test]

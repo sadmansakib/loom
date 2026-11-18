@@ -82,6 +82,10 @@ pub const COMMANDS: &[Command] = &[
         blurb: "turns, tool calls and repeats for this session",
     },
     Command {
+        name: "/skill",
+        blurb: "run a skill by menu name · NAME [prompt]",
+    },
+    Command {
         name: "/rewind",
         blurb: "boundaries · IDX [--restore|--to-start] · --recover [ID]",
     },
@@ -114,6 +118,7 @@ pub(crate) enum Action {
     Sidebar,
     Profile,
     Stats,
+    Skill,
     Rewind,
     Help,
     Quit,
@@ -140,6 +145,7 @@ pub(crate) fn action_for(name: &str) -> Option<Action> {
         "/sidebar" => Action::Sidebar,
         "/profile" => Action::Profile,
         "/stats" => Action::Stats,
+        "/skill" => Action::Skill,
         "/rewind" => Action::Rewind,
         "/help" => Action::Help,
         "/quit" => Action::Quit,

@@ -123,6 +123,7 @@ pub(crate) fn engine_config(
         symbols: false,
         git: false,
         skills: false,
+        native_skills_dir: None,
         lessons: false,
         mcp: false,
         lsp: false,

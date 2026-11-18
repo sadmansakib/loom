@@ -170,8 +170,11 @@ about, or denied via the `[policy]` verdict layer.
 - Symbol tools: `symbols_overview`, `replace_symbol` (`--symbols`):
   tree-sitter symbol-level reads and whole-definition rewrites for
   Rust, Python, and TypeScript/TSX.
-- Skills (`--skills`): curated playbooks from `.agents/skills/<name>.md`
-  or `<name>/SKILL.md`, loaded on demand via `load_skill`.
+- Skills (default on): curated playbooks from the personal skills
+  directory (`~/.config/loom/skills/`, primary) or the workspace's
+  `.agents/skills/<name>.md` / `<name>/SKILL.md` (neutral fallback),
+  loaded on demand via `load_skill` (model-invoked) or `/skill NAME
+  [prompt]` in the TUI.
 - Background commands (`--bg-commands`): `run_background` +
   `command_status` detach long builds; completion steers back in at the
   next turn boundary.

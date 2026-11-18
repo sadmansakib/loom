@@ -124,6 +124,7 @@ fn config(workspace: std::path::PathBuf, db_path: std::path::PathBuf) -> EngineC
         symbols: false,
         git: false,
         skills: false,
+        native_skills_dir: None,
         lessons: false,
         mcp: false,
         lsp: false,

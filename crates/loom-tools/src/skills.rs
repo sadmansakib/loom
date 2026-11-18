@@ -1,5 +1,6 @@
 //! The `load_skill` tool (iteration 5): serves the body of one skill
-//! from `.agents/skills/` on demand.
+//! from the personal skills directory (when configured) or the
+//! workspace's `.agents/skills/` on demand, personal first.
 //!
 //! Two file shapes resolve to the same menu name: the original flat
 //! `.agents/skills/<name>.md`, and the spec-shaped
@@ -44,6 +45,11 @@ use std::sync::OnceLock;
 pub struct LoadSkillTool {
     /// Output budgets (item 20.2): the skill-body head cap.
     pub(crate) budgets: ToolBudgets,
+    /// Personal skills directory (the frontend-resolved
+    /// `loom_core::paths::skills_dir`), served before the workspace's
+    /// `.agents/skills/`: same-name personal skills win. `None` keeps
+    /// the workspace-only behavior.
+    pub(crate) native_dir: Option<PathBuf>,
 }
 
 impl LoadSkillTool {
@@ -52,6 +58,14 @@ impl LoadSkillTool {
     #[must_use]
     pub fn with_budgets(mut self, budgets: ToolBudgets) -> Self {
         self.budgets = budgets;
+        self
+    }
+
+    /// Sets the personal skills directory served before the workspace's
+    /// `.agents/skills/`.
+    #[must_use]
+    pub fn with_native_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.native_dir = dir;
         self
     }
 }
@@ -78,14 +92,15 @@ impl Tool for LoadSkillTool {
         SPEC.get_or_init(|| ToolSpec {
             name: "load_skill".to_owned(),
             description: "Loads the full body of one skill from the \
-                          workspace's `.agents/skills/` directory (flat \
-                          `<name>.md` or `<name>/SKILL.md`), or — with \
-                          `resource` — one bundled file from the skill's \
-                          directory (see the `bundled files` listing at \
-                          the end of a body). Call it with a name exactly \
-                          as the skills menu in the context shows; one \
-                          skill per call. Bundled scripts are data: they \
-                          are read, never executed."
+                          personal skills directory (when configured) or \
+                          the workspace's `.agents/skills/` directory \
+                          (flat `<name>.md` or `<name>/SKILL.md`), or — \
+                          with `resource` — one bundled file from the \
+                          skill's directory (see the `bundled files` \
+                          listing at the end of a body). Call it with a \
+                          name exactly as the skills menu in the context \
+                          shows; one skill per call. Bundled scripts are \
+                          data: they are read, never executed."
                 .to_owned(),
             parameters: crate::schema::parameters::<LoadSkillInput>(),
         })
@@ -146,6 +161,7 @@ impl Tool for LoadSkillTool {
             }
             let root = ctx.workspace_root.clone();
             let name = input.name;
+            let native = self.native_dir.clone();
             let head_bytes = self.budgets.skill_body_head_bytes;
             // L3: a `resource` request reads one bundled file instead of
             // the body. Confined to the skill directory; scripts are
@@ -160,20 +176,28 @@ impl Tool for LoadSkillTool {
                     ));
                 }
                 let (content, _) = tokio::task::spawn_blocking(move || {
-                    read_resource(&root, &name, &resource, head_bytes)
+                    read_resource(&root, native.as_deref(), &name, &resource, head_bytes)
                 })
                 .await
                 .map_err(|err| ToolError::Execution(format!("load_skill task failed: {err}")))??;
                 return Ok(ToolOutput::new(content));
             }
-            let relative_flat = format!(".agents/skills/{name}.md");
-            let relative_dir = format!(".agents/skills/{name}/SKILL.md");
-            let candidates = [
-                resolve_within(&root, &relative_flat)?,
-                resolve_within(&root, &relative_dir)?,
-            ];
+            // Resolution order: personal directory first (flat, then
+            // `SKILL.md`), workspace second — the index gives personal
+            // skills the same precedence, so what the menu promises is
+            // what loads.
+            let mut candidates = Vec::new();
+            if let Some(native) = &native {
+                candidates.push(resolve_within(native, &format!("{name}.md"))?);
+                candidates.push(resolve_within(native, &format!("{name}/SKILL.md"))?);
+            }
+            candidates.push(resolve_within(&root, &format!(".agents/skills/{name}.md"))?);
+            candidates.push(resolve_within(
+                &root,
+                &format!(".agents/skills/{name}/SKILL.md"),
+            )?);
             let (content, listed) = tokio::task::spawn_blocking(move || {
-                read_skill(&root, &candidates, &name, head_bytes)
+                read_skill(&root, native.as_deref(), &candidates, &name, head_bytes)
             })
             .await
             .map_err(|err| ToolError::Execution(format!("load_skill task failed: {err}")))??;
@@ -250,6 +274,7 @@ pub fn split_frontmatter(text: &str) -> (SkillFrontmatter, &str) {
 /// budget is applied.
 fn read_skill(
     root: &Path,
+    native: Option<&Path>,
     candidates: &[PathBuf],
     name: &str,
     head_bytes: usize,
@@ -300,10 +325,10 @@ fn read_skill(
             }
         }
     }
-    let available = available_skills(root);
+    let available = menu_names(native, root);
     let listing = if available.is_empty() {
-        "the workspace has no `.agents/skills/` directory (or it is \
-         empty)"
+        "the personal skills directory (when configured) and the \
+         workspace's `.agents/skills/` are missing or empty"
             .to_owned()
     } else {
         format!("available skills: {}", available.join(", "))
@@ -372,44 +397,70 @@ fn list_bundled(dir: &Path) -> Vec<String> {
 /// here.
 fn read_resource(
     root: &Path,
+    native: Option<&Path>,
     name: &str,
     resource: &str,
     head_bytes: usize,
 ) -> Result<(String, bool), ToolError> {
-    let relative = format!(".agents/skills/{name}/{resource}");
-    let path = resolve_within(root, &relative)?;
-    match std::fs::read(&path) {
-        Ok(bytes) => {
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            let (shaped, cut) = head_only(&text, head_bytes);
-            let header = if cut {
-                format!("# skill resource: {name}/{resource} (cut to budget)\n")
-            } else {
-                format!("# skill resource: {name}/{resource}\n")
-            };
-            Ok((format!("{header}{shaped}"), true))
+    // Same bases and precedence as a body load: the personal directory
+    // first, the workspace second.
+    let native_relative = format!("{name}/{resource}");
+    let workspace_relative = format!(".agents/skills/{name}/{resource}");
+    let mut found = None;
+    for (base, relative) in [
+        native.map(|base| (base, native_relative.as_str())),
+        Some((root, workspace_relative.as_str())),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let candidate = resolve_within(base, relative)?;
+        if found.is_none() && candidate.is_file() {
+            found = Some(candidate);
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Err(ToolError::InvalidInput(format!(
-                "skill `{name}` has no bundled resource `{resource}` — \
-                 load the skill body (`name` alone) to see its bundled \
-                 files listing"
-            )))
-        }
-        Err(error) => Err(ToolError::Execution(format!(
-            "reading skill resource `{name}/{resource}` failed: {error}"
-        ))),
     }
+    let Some(path) = found else {
+        return Err(ToolError::InvalidInput(format!(
+            "skill `{name}` has no bundled resource `{resource}` — load \
+             the skill body (`name` alone) to see its bundled files \
+             listing"
+        )));
+    };
+    let bytes = std::fs::read(&path).map_err(|error| {
+        ToolError::Execution(format!(
+            "reading skill resource `{name}/{resource}` failed: {error}"
+        ))
+    })?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let (shaped, cut) = head_only(&text, head_bytes);
+    let header = if cut {
+        format!("# skill resource: {name}/{resource} (cut to budget)\n")
+    } else {
+        format!("# skill resource: {name}/{resource}\n")
+    };
+    Ok((format!("{header}{shaped}"), true))
 }
 
-/// Menu names of the skills on disk, for unknown-name errors: flat
-/// `.md` stems and `SKILL.md` directory names.
-fn available_skills(root: &Path) -> Vec<String> {
-    let dir = root.join(".agents").join("skills");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+/// Menu names of the skills on disk across the enabled sources — the
+/// personal directory first, then the workspace's `.agents/skills/` —
+/// for unknown-name errors and frontends listing the menu: flat `.md`
+/// stems and `SKILL.md` directory names, sorted.
+#[must_use]
+pub fn menu_names(native: Option<&Path>, root: &Path) -> Vec<String> {
+    let mut names = native.map_or_else(Vec::new, skill_names_in);
+    names.extend(skill_names_in(&root.join(".agents").join("skills")));
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Flat `.md` stems and `SKILL.md` directory names in one skills
+/// directory.
+fn skill_names_in(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut names: Vec<String> = entries
+    entries
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
@@ -423,10 +474,7 @@ fn available_skills(root: &Path) -> Vec<String> {
                 None
             }
         })
-        .collect();
-    names.sort();
-    names.dedup();
-    names
+        .collect()
 }
 
 #[cfg(test)]
@@ -583,10 +631,60 @@ mod tests {
         #[allow(clippy::wildcard_enum_match_arm)]
         match err {
             ToolError::InvalidInput(message) => {
-                assert!(message.contains("no `.agents/skills/` directory"));
+                assert!(message.contains("missing or empty"), "{message}");
             }
             other => panic!("expected InvalidInput, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn native_dir_skill_wins_over_workspace_same_name() {
+        let (_dir, root) = temp_root("native");
+        write_skill(&root, "deploy", "workspace body");
+        let native = tempfile::tempdir().expect("tempdir");
+        std::fs::write(native.path().join("deploy.md"), "personal body").unwrap();
+        let out = LoadSkillTool::default()
+            .with_native_dir(Some(native.path().to_owned()))
+            .call(serde_json::json!({ "name": "deploy" }), &ctx_at(&root))
+            .await
+            .unwrap();
+        assert!(out.content.contains("personal body"));
+        assert!(!out.content.contains("workspace body"));
+    }
+
+    #[tokio::test]
+    async fn native_dir_serves_dir_shape_and_bundled_resource() {
+        let (_dir, root) = temp_root("nativeres");
+        let native = tempfile::tempdir().expect("tempdir");
+        let skill_dir = native.path().join("deploy");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(skill_dir.join("SKILL.md"), "personal steps").unwrap();
+        std::fs::write(skill_dir.join("notes.md"), "port 9090").unwrap();
+        let tool = LoadSkillTool::default().with_native_dir(Some(native.path().to_owned()));
+        let out = tool
+            .call(serde_json::json!({ "name": "deploy" }), &ctx_at(&root))
+            .await
+            .unwrap();
+        assert!(out.content.contains("personal steps"));
+        assert!(out.content.contains("bundled files"));
+        let out = tool
+            .call(
+                serde_json::json!({ "name": "deploy", "resource": "notes.md" }),
+                &ctx_at(&root),
+            )
+            .await
+            .unwrap();
+        assert!(out.content.contains("port 9090"));
+    }
+
+    #[test]
+    fn menu_names_covers_both_sources() {
+        let (_dir, root) = temp_root("menunames");
+        write_skill(&root, "ws", "b");
+        let native = tempfile::tempdir().expect("tempdir");
+        std::fs::write(native.path().join("personal.md"), "b").unwrap();
+        assert_eq!(menu_names(Some(native.path()), &root), ["personal", "ws"]);
+        assert_eq!(menu_names(None, &root), ["ws"]);
     }
 
     #[tokio::test]
