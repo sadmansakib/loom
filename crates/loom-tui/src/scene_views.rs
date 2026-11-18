@@ -301,7 +301,7 @@ pub fn draw_live_scrolled(
             compact,
             thread_scroll_back,
             scene,
-            options.approval.map(|request| request.path.as_str()),
+            options.approval.map(crate::approval::Request::label),
         );
     }
     if panel_height > 0 {
@@ -892,60 +892,17 @@ fn draw_retry_panel(frame: &mut Frame<'_>, area: Rect) {
 fn draw_approval_box(frame: &mut Frame<'_>, area: Rect, request: &crate::approval::Request) {
     // Inline at the bottom of the thread, like the wireframe: the paused
     // task, its prose and the pending tool row stay readable above it.
-    let body: Vec<&str> = request.content.lines().collect();
-    let mut lines = vec![
-        Line::from(Span::styled(
-            "◇ Allow this write? The task is paused, not failed.",
-            fg(theme::AMBER).add_modifier(Modifier::BOLD),
-        )),
-        Line::from(vec![
-            Span::styled("  ", fg(theme::DIM)),
-            Span::styled(request.path.clone(), fg(theme::BLUE)),
-            Span::styled(format!("   +{} −0", body.len()), fg(theme::SAGE)),
-        ]),
-    ];
-    if !body.is_empty() {
-        // A proposal is a whole-file insert: every line is an addition.
-        let name = request
-            .path
-            .rsplit('/')
-            .next()
-            .unwrap_or(request.path.as_str());
-        lines.push(Line::from(Span::styled(
-            format!("  @@ {name} · {} lines", body.len()),
-            fg(theme::DIM),
-        )));
-        let shown: Vec<&str> = body
-            .iter()
-            .filter(|line| !line.trim().is_empty())
-            .take(2)
-            .copied()
-            .collect();
-        for line in &shown {
-            lines.push(Line::from(vec![
-                Span::styled("  + ", fg(theme::SAGE)),
-                Span::styled(
-                    thread::truncate_chars(line, usize::from(area.width).saturating_sub(8)),
-                    fg(theme::SAGE),
-                ),
-            ]));
+    let mut lines = match request {
+        crate::approval::Request::Ask {
+            line,
+            sandboxed,
+            network,
+            ..
+        } => ask_box_lines(line, *sandboxed, *network),
+        crate::approval::Request::Write { path, content, .. } => {
+            write_box_lines(path, content, area.width)
         }
-        let non_empty = body.iter().filter(|line| !line.trim().is_empty()).count();
-        if non_empty > shown.len() {
-            lines.push(Line::from(Span::styled(
-                format!("  … {} more lines · ^O expand", non_empty - shown.len()),
-                fg(theme::DIM),
-            )));
-        }
-    }
-    lines.push(Line::from(Span::styled(
-        "  Writes touch your working tree. Reads never ask.",
-        fg(theme::DIM),
-    )));
-    lines.push(Line::from(Span::styled(
-        "  [y] once   [a] session   [n] deny   [e] edit first",
-        fg(theme::IVORY),
-    )));
+    };
     let available = usize::from(area.height.saturating_sub(2)).max(1);
     // When the thread pane is short, drop the diff before the answer keys:
     // the operator must always see how to answer.
@@ -982,6 +939,89 @@ fn draw_approval_box(frame: &mut Frame<'_>, area: Rect, request: &crate::approva
             .style(Style::default().bg(theme::BG)),
         box_area,
     );
+}
+
+fn ask_box_lines(line: &str, sandboxed: bool, network: bool) -> Vec<Line<'static>> {
+    vec![
+        Line::from(Span::styled(
+            "◇ Allow this command? The task is paused, not failed.",
+            fg(theme::AMBER).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(vec![
+            Span::styled("  ", fg(theme::DIM)),
+            Span::styled(line.to_owned(), fg(theme::BLUE)),
+        ]),
+        Line::from(Span::styled(
+            format!(
+                "  sandboxed: {} · network: {}",
+                if sandboxed { "yes" } else { "NO" },
+                if network { "YES" } else { "no" },
+            ),
+            fg(theme::DIM),
+        )),
+        Line::from(Span::styled(
+            "  Pre-approve safe programs in .loom/commands.toml.",
+            fg(theme::DIM),
+        )),
+        Line::from(Span::styled(
+            "  [y] allow once   [n] deny",
+            fg(theme::IVORY),
+        )),
+    ]
+}
+
+fn write_box_lines(path: &str, content: &str, width: u16) -> Vec<Line<'static>> {
+    let body: Vec<&str> = content.lines().collect();
+    let mut lines = vec![
+        Line::from(Span::styled(
+            "◇ Allow this write? The task is paused, not failed.",
+            fg(theme::AMBER).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(vec![
+            Span::styled("  ", fg(theme::DIM)),
+            Span::styled(path.to_owned(), fg(theme::BLUE)),
+            Span::styled(format!("   +{} −0", body.len()), fg(theme::SAGE)),
+        ]),
+    ];
+    if !body.is_empty() {
+        // A proposal is a whole-file insert: every line is an addition.
+        let name = path.rsplit('/').next().unwrap_or(path);
+        lines.push(Line::from(Span::styled(
+            format!("  @@ {name} · {} lines", body.len()),
+            fg(theme::DIM),
+        )));
+        let shown: Vec<&str> = body
+            .iter()
+            .filter(|line| !line.trim().is_empty())
+            .take(2)
+            .copied()
+            .collect();
+        for line in &shown {
+            lines.push(Line::from(vec![
+                Span::styled("  + ", fg(theme::SAGE)),
+                Span::styled(
+                    thread::truncate_chars(line, usize::from(width).saturating_sub(8)),
+                    fg(theme::SAGE),
+                ),
+            ]));
+        }
+        let non_empty = body.iter().filter(|line| !line.trim().is_empty()).count();
+        if non_empty > shown.len() {
+            lines.push(Line::from(Span::styled(
+                format!("  … {} more lines · ^O expand", non_empty - shown.len()),
+                fg(theme::DIM),
+            )));
+        }
+    }
+    lines.push(Line::from(Span::styled(
+        "  Writes touch your working tree. Reads never ask.",
+        fg(theme::DIM),
+    )));
+    lines.push(Line::from(Span::styled(
+        "  [y] once   [a] session   [n] deny   [e] edit first",
+        fg(theme::IVORY),
+    )));
+    lines
 }
 
 /// Filtered `/` command list anchored over the composer. Selection is
@@ -3232,7 +3272,7 @@ mod approval_render_tests {
     #[test]
     fn approval_box_names_the_path_and_all_four_keys() {
         let (reply, _rx) = oneshot::channel();
-        let request = Request {
+        let request = Request::Write {
             path: "notes.md".to_owned(),
             content: "hello".to_owned(),
             reply,
@@ -3259,10 +3299,49 @@ mod approval_render_tests {
     }
 
     #[test]
+    fn ask_box_shows_the_command_line_and_two_keys() {
+        let (reply, _rx) = oneshot::channel();
+        let request = Request::Ask {
+            line: "cargo \"test -- --exact\"".to_owned(),
+            sandboxed: true,
+            network: false,
+            reply,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(100, 10)).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                super::draw_approval_box(frame, area, &request);
+            })
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        assert!(text.contains("Allow this command?"), "prompt missing");
+        assert!(
+            text.contains("cargo \"test -- --exact\""),
+            "rendered command line missing"
+        );
+        assert!(text.contains("sandboxed: yes"), "sandbox flag missing");
+        assert!(text.contains("network: no"), "network flag missing");
+        assert!(text.contains("[y] allow once"), "allow key missing");
+        assert!(text.contains("[n] deny"), "deny key missing");
+        // The write-only keys must not appear on a command prompt.
+        assert!(
+            !text.contains("[e] edit"),
+            "edit key leaked into the ask box"
+        );
+    }
+
+    #[test]
     fn approval_box_shows_the_wireframe_diff_preview() {
         let (reply, _rx) = oneshot::channel();
         let content = "alpha\n\nbeta\ngamma\ndelta\n".to_owned();
-        let request = Request {
+        let request = Request::Write {
             path: "notes.md".to_owned(),
             content,
             reply,
@@ -3313,7 +3392,7 @@ mod pending_sidebar_tests {
     #[test]
     fn pending_section_lists_the_open_write_request() {
         let (reply, _rx) = oneshot::channel();
-        let request = Request {
+        let request = Request::Write {
             path: "notes.md".to_owned(),
             content: "hello".to_owned(),
             reply,
@@ -3411,7 +3490,7 @@ mod pending_sidebar_tests {
             200,
         );
         let (reply, _rx) = oneshot::channel();
-        let request = Request {
+        let request = Request::Write {
             path: "notes.md".to_owned(),
             content: "hello".to_owned(),
             reply,

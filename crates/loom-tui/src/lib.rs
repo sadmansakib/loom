@@ -709,7 +709,7 @@ async fn run_interactive(
                     }
                     request = approval_rx.recv(), if pending_approval.is_none() => {
                         if let Some(request) = request {
-                            reducer.note_event(format!("ApprovalRequested {}", request.path));
+                            reducer.note_event(format!("ApprovalRequested {}", request.label()));
                             pending_approval = Some(request);
                         }
                     }
@@ -777,34 +777,74 @@ async fn run_interactive(
                                 input.cursor = 0;
                                 continue;
                             }
-                            if let Event::Key(crossterm::event::KeyEvent { code: KeyCode::Char('e'), .. }) = &event
-                                && let Some(request) = pending_approval.take()
+                            // `e` edits a write proposal; commands have no
+                            // proposal to edit, so the key is not theirs.
+                            let pending_is_write =
+                                matches!(pending_approval, Some(approval::Request::Write { .. }));
+                            let pending_is_ask =
+                                matches!(pending_approval, Some(approval::Request::Ask { .. }));
+                            if pending_is_write
+                                && let Event::Key(crossterm::event::KeyEvent {
+                                    code: KeyCode::Char('e'),
+                                    ..
+                                }) = &event
+                                && let Some(approval::Request::Write {
+                                    path,
+                                    content,
+                                    reply,
+                                }) = pending_approval.take()
                             {
-                                let decision = match approval::edit_proposal(&request.content) {
+                                let decision = match approval::edit_proposal(&content) {
                                     Some(edited) => loom_core::tools::WriteDecision::Edit(edited),
                                     None => loom_core::tools::WriteDecision::Decline,
                                 };
-                                reducer.note_event(format!("ApprovalDecided {} edited", request.path));
-                                let _ = request.reply.send(decision);
+                                reducer
+                                    .note_event(format!("ApprovalDecided {path} edited"));
+                                let _ = reply.send(decision);
                                 continue;
                             }
-                            if let Event::Key(crossterm::event::KeyEvent { code: KeyCode::Char(answer), .. }) = &event
-                                && let Some(decision) = approval::decision_for_key(*answer)
-                                && let Some(request) = pending_approval.take()
+                            if (pending_is_write || pending_is_ask)
+                                && let Event::Key(crossterm::event::KeyEvent {
+                                    code: KeyCode::Char(answer),
+                                    ..
+                                }) = &event
                             {
-                                if *answer == 'a' {
-                                    session_allow.store(
-                                        true,
-                                        std::sync::atomic::Ordering::Relaxed,
-                                    );
+                                if pending_is_write
+                                    && let Some(decision) = approval::decision_for_key(*answer)
+                                    && let Some(approval::Request::Write { path, reply, .. }) =
+                                        pending_approval.take()
+                                {
+                                    if *answer == 'a' {
+                                        session_allow.store(
+                                            true,
+                                            std::sync::atomic::Ordering::Relaxed,
+                                        );
+                                    }
+                                    reducer.note_event(format!(
+                                        "ApprovalDecided {path} {}",
+                                        if decision
+                                            == loom_core::tools::WriteDecision::Decline
+                                        {
+                                            "declined"
+                                        } else {
+                                            "allowed"
+                                        }
+                                    ));
+                                    let _ = reply.send(decision);
+                                    continue;
                                 }
-                                reducer.note_event(format!(
-                                    "ApprovalDecided {} {}",
-                                    request.path,
-                                    if decision == loom_core::tools::WriteDecision::Decline { "declined" } else { "allowed" }
-                                ));
-                                let _ = request.reply.send(decision);
-                                continue;
+                                if pending_is_ask
+                                    && let Some(allow) = approval::ask_decision_for_key(*answer)
+                                    && let Some(approval::Request::Ask { line, reply, .. }) =
+                                        pending_approval.take()
+                                {
+                                    reducer.note_event(format!(
+                                        "ApprovalDecided {line} {}",
+                                        if allow { "allowed" } else { "denied" }
+                                    ));
+                                    let _ = reply.send(allow);
+                                    continue;
+                                }
                             }
                             route_event(
                                 event,
@@ -837,8 +877,14 @@ async fn run_interactive(
             }
             // A request left unanswered by an abandoned or retried call must
             // not outlive the run: decline it so the box cannot linger.
-            if let Some(stale) = pending_approval.take() {
-                let _ = stale.reply.send(loom_core::tools::WriteDecision::Decline);
+            match pending_approval.take() {
+                Some(approval::Request::Write { reply, .. }) => {
+                    let _ = reply.send(loom_core::tools::WriteDecision::Decline);
+                }
+                Some(approval::Request::Ask { reply, .. }) => {
+                    let _ = reply.send(false);
+                }
+                None => {}
             }
             while let Ok(event) = events.try_recv() {
                 let timestamp = event.timestamp_millis.unwrap_or_else(epoch_millis);
@@ -1879,11 +1925,15 @@ async fn open_engine(
     requests: &tokio::sync::mpsc::UnboundedSender<approval::Request>,
     session_allow: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(Engine, Session)> {
-    let overrides = overrides.with_write_approval(approval::hook(
-        config.workspace.clone(),
-        requests.clone(),
-        session_allow.clone(),
-    ));
+    let overrides = overrides
+        .with_write_approval(approval::hook(
+            config.workspace.clone(),
+            requests.clone(),
+            session_allow.clone(),
+        ))
+        // `Ask` policy verdicts (commands the sandbox rules cannot
+        // pre-approve) fail closed without this bridge.
+        .with_ask_resolver(approval::ask_hook(requests.clone()));
     let mut config = config.clone();
     if config.provider.is_empty() {
         loom_core::engine::auth::DEFAULT_PROVIDER.clone_into(&mut config.provider);

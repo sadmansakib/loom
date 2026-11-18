@@ -1,22 +1,47 @@
-//! Write approval: the engine asks, the operator answers on `y/a/n/e`.
+//! Operator approvals: the engine asks, the operator answers on `y/a/n/e`.
 //!
-//! The write tool calls a [`WriteApproval`] hook from its own task. The hook
-//! sends a [`Request`] to the live loop and waits on a oneshot reply. The loop
-//! holds at most one [`Pending`] request and resolves it from a key press.
+//! Tools call a hook from their own task. The hook sends a [`Request`] to
+//! the live loop and waits on a oneshot reply. The loop holds at most one
+//! pending request and resolves it from a key press.
 
+use loom_core::tools::policy::{AskRequest, AskResolver};
 use loom_core::tools::{WriteApproval, WriteDecision};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
-/// One write waiting for the operator.
+/// One prompt waiting for the operator.
 #[derive(Debug)]
-pub struct Request {
-    /// Workspace-relative path the write would touch.
-    pub path: String,
-    /// Proposed file body, shown in the preview.
-    pub content: String,
-    /// Where the operator's answer goes.
-    pub reply: oneshot::Sender<WriteDecision>,
+pub enum Request {
+    /// A file write the policy did not pre-approve.
+    Write {
+        /// Workspace-relative path the write would touch.
+        path: String,
+        /// Proposed file body, shown in the preview.
+        content: String,
+        /// Where the operator's answer goes.
+        reply: oneshot::Sender<WriteDecision>,
+    },
+    /// A command the sandbox policy could not pre-approve (`Ask` verdict).
+    Ask {
+        /// Rendered command line, argument boundaries made visible.
+        line: String,
+        /// Whether the call runs inside the OS sandbox.
+        sandboxed: bool,
+        /// Whether the call holds the network grant.
+        network: bool,
+        /// Where the operator's answer goes.
+        reply: oneshot::Sender<bool>,
+    },
+}
+
+impl Request {
+    /// Short identity for event lines and the status strip.
+    pub fn label(&self) -> &str {
+        match self {
+            Request::Write { path, .. } => path,
+            Request::Ask { line, .. } => line,
+        }
+    }
 }
 
 /// Builds the engine hook that forwards each write to the live loop.
@@ -41,7 +66,7 @@ pub fn hook(
             }
             let (reply, answer) = oneshot::channel();
             if requests
-                .send(Request {
+                .send(Request::Write {
                     path,
                     content,
                     reply,
@@ -56,11 +81,46 @@ pub fn hook(
     })
 }
 
+/// Builds the engine hook that forwards each `Ask` policy verdict to the
+/// live loop. Unlike writes there is no session-wide `a` grant: commands
+/// are pre-approved through the trusted `.loom/commands.toml`, not here.
+pub fn ask_hook(requests: mpsc::UnboundedSender<Request>) -> AskResolver {
+    Arc::new(move |ask: AskRequest| {
+        let requests = requests.clone();
+        Box::pin(async move {
+            let line = ask.render();
+            let (reply, answer) = oneshot::channel();
+            if requests
+                .send(Request::Ask {
+                    line,
+                    sandboxed: ask.sandboxed,
+                    network: ask.network,
+                    reply,
+                })
+                .is_err()
+            {
+                return false;
+            }
+            // A dropped reply (loop gone) fails closed to a deny.
+            answer.await.unwrap_or(false)
+        })
+    })
+}
+
 /// Maps a key to the operator's decision, if the key is an approval answer.
 pub fn decision_for_key(key: char) -> Option<WriteDecision> {
     match key {
         'y' | 'a' => Some(WriteDecision::Allow),
         'n' => Some(WriteDecision::Decline),
+        _ => None,
+    }
+}
+
+/// The `Ask` counterpart of [`decision_for_key`]: `y` allows, `n` denies.
+pub fn ask_decision_for_key(key: char) -> Option<bool> {
+    match key {
+        'y' => Some(true),
+        'n' => Some(false),
         _ => None,
     }
 }
@@ -123,5 +183,48 @@ mod tests {
         )("a.txt".to_string(), "body".to_string())
         .await;
         assert_eq!(decision, WriteDecision::Allow);
+    }
+
+    #[test]
+    fn ask_keys_map_to_decisions() {
+        assert_eq!(ask_decision_for_key('y'), Some(true));
+        assert_eq!(ask_decision_for_key('n'), Some(false));
+        assert_eq!(ask_decision_for_key('a'), None);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_loop_denies_the_ask_instead_of_hanging() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        drop(rx);
+        let allowed = ask_hook(tx)(AskRequest {
+            program: "cargo".to_owned(),
+            args: vec!["test".to_owned()],
+            sandboxed: true,
+            network: false,
+        })
+        .await;
+        assert!(!allowed);
+    }
+
+    #[tokio::test]
+    async fn an_answered_ask_round_trips_the_operator_decision() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let resolver = ask_hook(tx);
+        let pending = tokio::spawn(async move {
+            resolver(AskRequest {
+                program: "cargo".to_owned(),
+                args: vec!["test".to_owned()],
+                sandboxed: true,
+                network: false,
+            })
+            .await
+        });
+        match rx.recv().await {
+            Some(Request::Ask { reply, .. }) => {
+                let _ = reply.send(true);
+            }
+            other => panic!("expected an Ask request, got {other:?}"),
+        }
+        assert!(pending.await.unwrap());
     }
 }

@@ -604,7 +604,7 @@ pub(super) fn draw_runtime_sidebar(
             "PENDING",
             vec![
                 Line::from(Span::styled(
-                    format!("◇ {}", request.path),
+                    format!("◇ {}", request.label()),
                     fg(theme::AMBER).add_modifier(Modifier::BOLD),
                 )),
                 muted("y once   a session   n deny"),
