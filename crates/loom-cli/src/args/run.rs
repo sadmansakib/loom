@@ -47,11 +47,69 @@ pub struct ChatArgs {
 }
 
 /// Arguments for `loom tui`.
-#[derive(Debug, Args)]
+// One bool per engine capability, mirroring the `loom run` flag of the
+// same name; the fields are independent options, not state dimensions.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Args, Default)]
 pub struct TuiArgs {
     /// Render one static prototype scene instead of opening the interface.
     #[arg(long, value_enum)]
     pub scene: Option<TuiScene>,
+
+    /// Enable the tree-sitter symbol tools (`symbols_overview`,
+    /// `replace_symbol`).
+    #[arg(long)]
+    pub symbols: bool,
+
+    /// Enable the structured git tools (`git_status`, `git_diff`,
+    /// `git_log`).
+    #[arg(long)]
+    pub git: bool,
+
+    /// Enable project skills (`.agents/skills/*.md`, `load_skill`).
+    #[arg(long)]
+    pub skills: bool,
+
+    /// Show evidence-gated lessons from `.loom/lessons.json`.
+    #[arg(long)]
+    pub lessons: bool,
+
+    /// Enable the LSP semantic tools.
+    #[arg(long)]
+    pub lsp: bool,
+
+    /// Apply machine-applicable compiler fixes after a failing verify.
+    #[arg(long)]
+    pub autofix: bool,
+
+    /// Let the provider clear old tool results server-side (Anthropic).
+    #[arg(long)]
+    pub context_editing: bool,
+
+    /// Per-task ceiling on total tokens (§14 envelope).
+    #[arg(long, value_name = "TOKENS")]
+    pub max_total_tokens: Option<u64>,
+
+    /// Per-task ceiling on tool calls.
+    #[arg(long, value_name = "N")]
+    pub max_tool_calls: Option<u32>,
+
+    /// Per-task wall-clock ceiling in seconds.
+    #[arg(long, value_name = "SECS")]
+    pub max_wall_time: Option<u64>,
+
+    /// Cheap provider for the read-only scout child; requires
+    /// `--scout-model`.
+    #[arg(long, value_name = "PROVIDER", requires = "scout_model")]
+    pub scout: Option<String>,
+
+    /// Model for `--scout`.
+    #[arg(long, value_name = "MODEL", requires = "scout")]
+    pub scout_model: Option<String>,
+
+    /// Model that takes over when the 100-turn budget ends on a stall.
+    #[arg(long, value_name = "MODEL")]
+    pub stall_escalation_model: Option<String>,
 }
 
 /// Fixed scenes available to `loom tui --scene`.
@@ -164,6 +222,32 @@ pub struct RunFlags {
     /// Maximum number of model turns for the task.
     #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
     pub max_turns: u32,
+
+    /// Ceiling on input+output tokens summed over the task (§14). A
+    /// task that crosses it ends `budget_exhausted`; the envelope is
+    /// checked once per turn, so the in-flight turn still commits.
+    /// Unbounded by default.
+    #[arg(long, value_name = "N")]
+    pub max_total_tokens: Option<u64>,
+
+    /// Ceiling on tool calls executed over the task (§14). Refused
+    /// repeats of a failed call do not run and do not count.
+    /// Unbounded by default.
+    #[arg(long, value_name = "N")]
+    pub max_tool_calls: Option<u32>,
+
+    /// Ceiling on the task's wall-clock duration, in seconds (§14).
+    /// Unbounded by default.
+    #[arg(long, value_name = "SECS")]
+    pub max_wall_time: Option<u64>,
+
+    /// Ask providers that support server-side context editing
+    /// (Anthropic) to clear stale tool results once input tokens
+    /// exceed 50k, keeping the 3 most recent tool uses and clearing
+    /// at least 5k per activation. Other adapters ignore the hint.
+    /// Off by default; the bare-loop arm never carries it.
+    #[arg(long)]
+    pub context_editing: bool,
 
     /// System prompt; defaults to Loom's built-in instruction.
     #[arg(long)]

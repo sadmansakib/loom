@@ -20,8 +20,7 @@ impl Cli {
     /// Resolves the command, defaulting to the terminal interface.
     #[must_use]
     pub fn into_command(self) -> Command {
-        self.command
-            .unwrap_or(Command::Tui(TuiArgs { scene: None }))
+        self.command.unwrap_or(Command::Tui(TuiArgs::default()))
     }
 }
 

@@ -20,10 +20,6 @@ mod source;
 
 pub use scan::scan;
 pub use source::FsFactsSource;
-// Preserved crate-internal paths (`crate::repo::scan_skills` /
-// `crate::repo::scan_lessons`); nothing outside `repo` uses them today.
-#[allow(unused_imports)]
-pub(crate) use index::{scan_lessons, scan_skills};
 
 #[cfg(test)]
 use consts::{INSTRUCTIONS_MAX_BYTES, LESSONS_MAX_ENTRIES, TREE_MAX_LINES};
@@ -40,6 +36,7 @@ use std::process::Command;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use index::{scan_lessons, scan_skills};
     use std::fs;
 
     fn tempdir() -> tempfile::TempDir {

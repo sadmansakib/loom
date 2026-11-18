@@ -60,6 +60,9 @@ pub(crate) fn compose_scout(
         // parent-loop policy, and a bounded read-only scout never has
         // unverified work to fund.
         turn_budget: TurnBudget::default(),
+        // Bounded one-shot child: the parent's envelope is task-scoped
+        // to the parent run, not inherited by a read-only subagent.
+        task_budget: loom_kernel::agent::TaskBudget::default(),
         // Read-only one-question scout: no tool-result bulk worth
         // clearing, and the parent's context-editing choice must not
         // leak into the child's requests.

@@ -65,6 +65,55 @@ fn tui_command_parses_picker_and_named_static_scenes() {
 }
 
 #[test]
+fn tui_capability_flags_parse_and_default_off() {
+    let Command::Tui(args) = parse(&["loom", "tui"]).into_command() else {
+        panic!("expected `tui`");
+    };
+    assert!(!args.skills && !args.context_editing && args.max_total_tokens.is_none());
+
+    let Command::Tui(args) = parse(&[
+        "loom",
+        "tui",
+        "--skills",
+        "--symbols",
+        "--git",
+        "--lessons",
+        "--lsp",
+        "--autofix",
+        "--context-editing",
+        "--max-total-tokens",
+        "400000",
+        "--max-tool-calls",
+        "40",
+        "--max-wall-time",
+        "3600",
+        "--scout",
+        "glm",
+        "--scout-model",
+        "glm-5",
+        "--stall-escalation-model",
+        "glm-5",
+    ])
+    .into_command() else {
+        panic!("expected `tui`");
+    };
+    assert!(args.skills && args.symbols && args.git && args.lessons && args.lsp && args.autofix);
+    assert!(args.context_editing);
+    assert_eq!(args.max_total_tokens, Some(400_000));
+    assert_eq!(args.max_tool_calls, Some(40));
+    assert_eq!(args.max_wall_time, Some(3600));
+    assert_eq!(args.scout.as_deref(), Some("glm"));
+    assert_eq!(args.scout_model.as_deref(), Some("glm-5"));
+    assert_eq!(args.stall_escalation_model.as_deref(), Some("glm-5"));
+}
+
+#[test]
+fn tui_scout_flags_require_each_other() {
+    assert!(Cli::try_parse_from(["loom", "tui", "--scout", "glm"]).is_err());
+    assert!(Cli::try_parse_from(["loom", "tui", "--scout-model", "glm-5"]).is_err());
+}
+
+#[test]
 fn bare_loom_opens_the_tui() {
     assert!(matches!(parse(&["loom"]).into_command(), Command::Tui(args) if args.scene.is_none()));
     assert!(parse(&["loom"]).command.is_none());
@@ -396,6 +445,51 @@ fn route_flags_parse_models_and_default_off() {
     };
     assert_eq!(args.flags.route_easy, None);
     assert_eq!(args.flags.route_hard, None);
+}
+
+#[test]
+fn envelope_and_context_editing_flags_parse_and_default_off() {
+    let cli = parse(&[
+        "loom",
+        "run",
+        "--provider",
+        "anthropic",
+        "--model",
+        "claude-sonnet-4-5",
+        "--max-total-tokens",
+        "100000",
+        "--max-tool-calls",
+        "40",
+        "--max-wall-time",
+        "3600",
+        "--context-editing",
+        "work",
+    ]);
+    let Command::Run(args) = cli.command.expect("command") else {
+        panic!("expected `run`");
+    };
+    assert_eq!(args.flags.max_total_tokens, Some(100_000));
+    assert_eq!(args.flags.max_tool_calls, Some(40));
+    assert_eq!(args.flags.max_wall_time, Some(3_600));
+    assert!(args.flags.context_editing);
+
+    // Absent the flags, the envelope is unbounded and editing is off.
+    let cli = parse(&[
+        "loom",
+        "run",
+        "--provider",
+        "anthropic",
+        "--model",
+        "claude-sonnet-4-5",
+        "work",
+    ]);
+    let Command::Run(args) = cli.command.expect("command") else {
+        panic!("expected `run`");
+    };
+    assert_eq!(args.flags.max_total_tokens, None);
+    assert_eq!(args.flags.max_tool_calls, None);
+    assert_eq!(args.flags.max_wall_time, None);
+    assert!(!args.flags.context_editing);
 }
 
 #[test]

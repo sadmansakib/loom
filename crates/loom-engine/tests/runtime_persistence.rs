@@ -111,6 +111,7 @@ fn config(workspace: std::path::PathBuf, db_path: std::path::PathBuf) -> EngineC
         system_prompt: None,
         max_turns: 4,
         turn_budget: TurnBudget::default(),
+        task_budget: loom_kernel::agent::TaskBudget::default(),
         context_editing: None,
         db_path,
         persist: true,

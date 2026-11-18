@@ -415,6 +415,7 @@ impl Engine {
         let mut agent = Agent::new(provider, compiler, registry, agent_config, config.model)
             .with_max_turns(config.max_turns)
             .with_turn_budget(config.turn_budget)
+            .with_budget(config.task_budget)
             .with_loop_shaping(!overrides.bare_loop);
         if let Some(facts) = facts {
             agent = agent.with_facts_source(Box::new(facts));

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use loom_kernel::agent::TurnBudget;
+use loom_kernel::agent::{TaskBudget, TurnBudget};
 use loom_kernel::context::{PruneConfig, ReasoningSchedule};
 use loom_kernel::model::ReasoningEffort as KernelReasoningEffort;
 use loom_providers::{ProviderCatalog, ReasoningEffort};
@@ -98,6 +98,12 @@ pub struct EngineConfig {
     /// `max_turns` governs alone and the frozen eval protocol is
     /// unchanged until a probe opts in.
     pub turn_budget: TurnBudget,
+    /// Task resource envelope (§14): optional ceilings on input, output,
+    /// and total tokens, tool calls, and wall time, checked once per
+    /// turn before the next request compiles. Inert by default — unset
+    /// ceilings are unbounded — so the frozen eval protocol is
+    /// unchanged until an operator sets one (CLI `--max-*` flags).
+    pub task_budget: TaskBudget,
     /// Server-side context editing hint (roadmap item 12): `None`
     /// (the default) sends no context-management hint — the kernel's
     /// own projection and compaction stay the only context authority,
@@ -105,9 +111,7 @@ pub struct EngineConfig {
     /// hint rides every `ModelRequest`; adapters that support
     /// server-side clearing translate it (Anthropic
     /// `clear_tool_uses_20250919` + its beta header), others ignore
-    /// it. No CLI surface sets it in this slice: a frontend opts in
-    /// programmatically, and a default-off knob nothing sets is dead
-    /// code.
+    /// it. The CLI arms it with `--context-editing`.
     pub context_editing: Option<loom_kernel::model::ContextEditingHint>,
     /// Path to the durable-state database (`loom.db`) the frontend selected.
     ///
@@ -243,6 +247,7 @@ pub(crate) fn test_config() -> EngineConfig {
         system_prompt: None,
         max_turns: 1,
         turn_budget: TurnBudget::default(),
+        task_budget: TaskBudget::default(),
         context_editing: None,
         db_path: base.join("loom.db"),
         persist: false,

@@ -168,6 +168,22 @@ pub struct ContextEditingHint {
     pub exclude_tools: Vec<String>,
 }
 
+impl ContextEditingHint {
+    /// The shape `--context-editing` arms: Anthropic's documented floor
+    /// (50k trigger), keep the 3 most recent tool uses, and clear at
+    /// least 5k tokens so a clearing pays for the cache invalidation it
+    /// causes.
+    #[must_use]
+    pub const fn anthropic_default() -> Self {
+        Self {
+            trigger_tokens: 50_000,
+            keep_tool_uses: 3,
+            clear_at_least_tokens: Some(5_000),
+            exclude_tools: Vec::new(),
+        }
+    }
+}
+
 /// What a model is capable of — descriptive facts, not policy (§3).
 ///
 /// Resolved **per model** via [`ModelProvider::capabilities`]; the core uses

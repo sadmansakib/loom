@@ -11,7 +11,21 @@ pub fn run(args: &TuiArgs) -> anyhow::Result<()> {
     // `loom tui` intentionally has no provider setup of its own. Provider and
     // model selection belong to the command-line run flags and are passed
     // directly to the TUI when launching a task.
-    loom_tui::run_with_options(None, None, None, None, None, None)
+    let capabilities = loom_tui::TuiCapabilities {
+        symbols: args.symbols,
+        git: args.git,
+        skills: args.skills,
+        lessons: args.lessons,
+        lsp: args.lsp,
+        autofix: args.autofix,
+        context_editing: args.context_editing,
+        max_total_tokens: args.max_total_tokens,
+        max_tool_calls: args.max_tool_calls,
+        max_wall_time: args.max_wall_time.map(std::time::Duration::from_secs),
+        scout: args.scout.clone().zip(args.scout_model.clone()),
+        stall_escalation_model: args.stall_escalation_model.clone(),
+    };
+    loom_tui::run_with_options(None, None, None, None, None, None, capabilities)
 }
 
 /// Launch a task from `loom run --tui` with the shared run configuration.

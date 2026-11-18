@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use loom_core::engine::TaskControl;
-use loom_core::kernel::agent::{TaskError, TaskSummary};
+use loom_core::kernel::agent::{TaskBudget, TaskError, TaskSummary};
+use loom_core::kernel::model::ContextEditingHint;
 use loom_core::kernel::session::Session;
 use loom_core::kernel::store::SessionStore as _;
 use loom_core::{Engine, EngineConfig, EngineOverrides, ScoutConfig};
@@ -530,6 +531,22 @@ pub(crate) fn engine_config_from(
     let lsp = bare_gated(flags.lsp, "lsp", bare_arm);
     let git = bare_gated(flags.git, "git", bare_arm);
     let (budgets, prune, turn_budget) = env_budgets(&flags.provider);
+    // The §14 envelope: a ceiling is armed only when its flag is given.
+    let task_budget = {
+        let mut budget = TaskBudget::new();
+        if let Some(max) = flags.max_total_tokens {
+            budget = budget.with_max_total_tokens(max);
+        }
+        if let Some(max) = flags.max_tool_calls {
+            budget = budget.with_max_tool_calls(max);
+        }
+        if let Some(seconds) = flags.max_wall_time {
+            budget = budget.with_max_wall_time(Duration::from_secs(seconds));
+        }
+        budget
+    };
+    // Roadmap item 12: adds request bytes, so the bare-loop arm ignores it.
+    let context_editing = bare_gated(flags.context_editing, "context-editing", bare_arm);
     // Header pairs are validated once, here; the engine carries them
     // verbatim to the custom adapter.
     let headers = crate::args::parse_header_pairs(&flags.headers).map_err(anyhow::Error::msg)?;
@@ -558,10 +575,10 @@ pub(crate) fn engine_config_from(
         system_prompt,
         max_turns: flags.max_turns,
         turn_budget,
-        // Roadmap item 12: off on every CLI surface — server-side
-        // context editing is a frontend-level opt-in, and the eval
-        // protocol stays frozen.
-        context_editing: None,
+        task_budget,
+        // Roadmap item 12: the hint rides requests only when the
+        // operator asks; adapters that cannot honor it ignore it.
+        context_editing: context_editing.then(ContextEditingHint::anthropic_default),
         db_path,
         persist: !flags.no_save,
         read_only: flags.read_only,

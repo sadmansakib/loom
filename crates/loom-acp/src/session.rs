@@ -110,6 +110,7 @@ pub(crate) fn engine_config(
         system_prompt: None,
         max_turns: options.max_turns,
         turn_budget: loom_core::kernel::agent::TurnBudget::default(),
+        task_budget: loom_core::kernel::agent::TaskBudget::default(),
         context_editing: None,
         db_path: options.db_path.clone(),
         persist: true,

@@ -30,13 +30,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
-use loom_core::kernel::agent::TurnBudget;
+use loom_core::kernel::agent::{TaskBudget, TurnBudget};
 use loom_core::kernel::context::PruneConfig;
 use loom_core::kernel::event::ChannelEventSink;
+use loom_core::kernel::model::ContextEditingHint;
 use loom_core::kernel::session::Session;
 use loom_core::kernel::store::{EventStore, SessionStore};
 use loom_core::tools::ToolBudgets;
-use loom_core::{Engine, EngineConfig, EventSink, ReasoningEffort, TaskControl};
+use loom_core::{Engine, EngineConfig, EventSink, ReasoningEffort, ScoutConfig, TaskControl};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
@@ -67,6 +68,70 @@ const FRAME_TICK: Duration = Duration::from_millis(35);
 /// bar is uncovered.
 const NOTICE_TTL: Duration = Duration::from_secs(8);
 
+/// Engine capabilities `loom tui` exposes on top of provider, model,
+/// and effort — the subset of `loom run` flags that improves an
+/// interactive session (tools, memory, token saving, spend ceilings).
+/// `loom run --tui` composes the full `EngineConfig` instead.
+#[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_excessive_bools)] // One flag per independent engine feature.
+pub struct TuiCapabilities {
+    /// Tree-sitter symbol tools (`symbols_overview`, `replace_symbol`).
+    pub symbols: bool,
+    /// Structured git tools (`git_status`, `git_diff`, `git_log`).
+    pub git: bool,
+    /// Project skills (`.agents/skills/*.md`) and `load_skill`.
+    pub skills: bool,
+    /// Evidence-gated lessons in the facts block.
+    pub lessons: bool,
+    /// LSP semantic tools.
+    pub lsp: bool,
+    /// Post-verify machine-applicable compiler fixes.
+    pub autofix: bool,
+    /// Server-side tool-result clearing (Anthropic `clear_tool_uses`).
+    pub context_editing: bool,
+    /// §14 envelope: total token ceiling per task.
+    pub max_total_tokens: Option<u64>,
+    /// §14 envelope: tool-call ceiling per task.
+    pub max_tool_calls: Option<u32>,
+    /// §14 envelope: wall-clock ceiling per task.
+    pub max_wall_time: Option<Duration>,
+    /// Cheap `(provider, model)` child for workspace questions.
+    pub scout: Option<(String, String)>,
+    /// Stronger model for the max-turns escalation fork.
+    pub stall_escalation_model: Option<String>,
+}
+
+impl TuiCapabilities {
+    fn apply(self, config: &mut EngineConfig) {
+        config.symbols |= self.symbols;
+        config.git |= self.git;
+        config.skills |= self.skills;
+        config.lessons |= self.lessons;
+        config.lsp |= self.lsp;
+        config.autofix |= self.autofix;
+        if self.context_editing {
+            config.context_editing = Some(ContextEditingHint::anthropic_default());
+        }
+        let mut budget = config.task_budget;
+        if let Some(max) = self.max_total_tokens {
+            budget = budget.with_max_total_tokens(max);
+        }
+        if let Some(max) = self.max_tool_calls {
+            budget = budget.with_max_tool_calls(max);
+        }
+        if let Some(max) = self.max_wall_time {
+            budget = budget.with_max_wall_time(max);
+        }
+        config.task_budget = budget;
+        if let Some((provider, model)) = self.scout {
+            config.scout = Some(ScoutConfig::new(provider, model));
+        }
+        if self.stall_escalation_model.is_some() {
+            config.stall_escalation_model = self.stall_escalation_model;
+        }
+    }
+}
+
 /// Renders one of the six fixed reference scenes and restores the terminal.
 ///
 /// # Errors
@@ -92,6 +157,7 @@ pub fn run_with_options(
     base_url: Option<String>,
     workspace: Option<PathBuf>,
     reasoning_effort: Option<ReasoningEffort>,
+    capabilities: TuiCapabilities,
 ) -> Result<()> {
     let use_prefs = provider.is_none() && model.is_none();
     let effort_explicit = reasoning_effort.is_some();
@@ -105,6 +171,7 @@ pub fn run_with_options(
             config.reasoning_effort = effort;
         }
     }
+    capabilities.apply(&mut config);
     run_with_config(task, config)
 }
 
@@ -244,6 +311,7 @@ fn default_config(
         system_prompt: None,
         max_turns: 100,
         turn_budget: TurnBudget::default(),
+        task_budget: TaskBudget::default(),
         context_editing: None,
         db_path: loom_core::paths::db_path(),
         persist: true,
@@ -496,6 +564,7 @@ async fn run_interactive(
                         }
                         PickerAction::Select => {
                             picker_state.searching = false;
+                            let rollback = config.clone();
                             picker_state.apply(&mut config);
                             let previous_session = active.take().map(|(_, session)| session);
                             if let Some(catalog) = picker_state.catalogs.get(&config.provider) {
@@ -507,16 +576,26 @@ async fn run_interactive(
                                 engine_overrides =
                                     engine_overrides.with_credential(credential.clone());
                             }
-                            let (engine, session) = open_engine(
+                            match open_engine(
                                 &config,
                                 engine_overrides,
                                 &approval_tx,
                                 &session_allow,
                             )
-                            .await?;
-                            active = Some((engine, previous_session.unwrap_or(session)));
-                            picker = false;
-                            save_prefs(&config);
+                            .await
+                            {
+                                Ok((engine, session)) => {
+                                    active = Some((engine, previous_session.unwrap_or(session)));
+                                    picker = false;
+                                    save_prefs(&config);
+                                }
+                                Err(error) => {
+                                    // A model that cannot authenticate is a picker
+                                    // problem: keep the choice open instead of exiting.
+                                    config = rollback;
+                                    picker_state.notice = Some(format!("{error:#}"));
+                                }
+                            }
                         }
                     },
                     Event::Paste(_)
@@ -2127,6 +2206,39 @@ mod tests {
         assert!(empty.provider.is_none());
         assert!(empty.model.is_none());
         assert!(empty.effort.is_none());
+    }
+
+    #[test]
+    fn capabilities_reach_the_compact_config() {
+        let mut config = default_config(
+            Some("glm".to_owned()),
+            Some("glm-5".to_owned()),
+            None,
+            None,
+            None,
+        )
+        .expect("config");
+        TuiCapabilities {
+            skills: true,
+            git: true,
+            context_editing: true,
+            max_total_tokens: Some(400_000),
+            max_wall_time: Some(Duration::from_mins(15)),
+            scout: Some(("glm".to_owned(), "glm-5".to_owned())),
+            ..TuiCapabilities::default()
+        }
+        .apply(&mut config);
+        assert!(config.skills && config.git);
+        assert!(config.context_editing.is_some());
+        assert_eq!(config.task_budget.max_total_tokens, Some(400_000));
+        assert_eq!(
+            config.task_budget.max_wall_time,
+            Some(Duration::from_mins(15))
+        );
+        assert_eq!(
+            config.scout.as_ref().map(|scout| scout.model.as_str()),
+            Some("glm-5")
+        );
     }
 
     #[test]
