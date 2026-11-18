@@ -492,7 +492,14 @@ pub(super) fn draw_runtime_sidebar(
         Some(TaskStatus::Completed) => Some(vec![
             (
                 "RUN RECORD",
-                run_record_lines(reducer, options, &task_id, &elapsed_label, content.width),
+                run_record_lines(
+                    reducer,
+                    options,
+                    &task_id,
+                    &elapsed_label,
+                    content.width,
+                    options.dropped.unwrap_or(0),
+                ),
             ),
             ("MODEL", model_lines(reducer)),
             ("TOOLS", tools_record_lines(reducer)),
@@ -502,7 +509,14 @@ pub(super) fn draw_runtime_sidebar(
         Some(TaskStatus::Failed) => Some(vec![
             (
                 "RUN RECORD",
-                run_record_lines(reducer, options, &task_id, &elapsed_label, content.width),
+                run_record_lines(
+                    reducer,
+                    options,
+                    &task_id,
+                    &elapsed_label,
+                    content.width,
+                    options.dropped.unwrap_or(0),
+                ),
             ),
             ("MODEL", model_lines(reducer)),
             ("TOOLS", tools_record_lines(reducer)),
@@ -838,6 +852,7 @@ fn run_record_lines(
     task_id: &str,
     elapsed_label: &str,
     width: u16,
+    dropped: u64,
 ) -> Vec<Line<'static>> {
     let set = super::glyph_set();
     let failed = reducer.task.status == Some(TaskStatus::Failed);
@@ -870,12 +885,18 @@ fn run_record_lines(
                 Span::styled(elapsed_label.to_owned(), fg(theme::DIM)),
             ])
         },
-        muted(&format!(
-            "{task_id} · {} · {}",
-            options.model.unwrap_or("model unavailable"),
-            options.effort.unwrap_or("effort unavailable"),
-        )),
     ];
+    if dropped > 0 {
+        lines.push(Line::from(Span::styled(
+            format!("run record incomplete · {dropped} events dropped"),
+            fg(theme::CORAL),
+        )));
+    }
+    lines.push(muted(&format!(
+        "{task_id} · {} · {}",
+        options.model.unwrap_or("model unavailable"),
+        options.effort.unwrap_or("effort unavailable"),
+    )));
     if let Some(failure) = &reducer.failure {
         lines.push(muted(&format!(
             "{} · session intact at turn {}",

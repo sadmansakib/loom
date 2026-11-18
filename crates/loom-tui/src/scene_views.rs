@@ -4244,6 +4244,49 @@ mod retry_scene_tests {
     }
 
     #[test]
+    fn dropped_events_mark_both_the_footer_and_the_run_record() {
+        let mut reducer = Reducer::default();
+        reducer.begin_task("Inspect the event sink.");
+        for event in events(include_str!("../tests/fixtures/events-dropped.ndjson")) {
+            reducer.reduce(&event, event.timestamp_millis.unwrap_or(0));
+        }
+        let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_live(
+                    frame,
+                    &reducer,
+                    "",
+                    0,
+                    LiveViewOptions {
+                        dropped: Some(2),
+                        ..options(GlyphSet::Unicode)
+                    },
+                );
+            })
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(140)
+            .map(|row| {
+                row.iter()
+                    .map(ratatui::buffer::Cell::symbol)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for expected in [
+            "events 5 · dropped 2 · trace incomplete",
+            "run record incomplete",
+            "2 events",
+        ] {
+            assert!(text.contains(expected), "{expected} missing\n{text}");
+        }
+    }
+
+    #[test]
     fn terminal_state_snapshots_render_at_every_layout_checkpoint() {
         let mut out = String::new();
         let mut cancelled = Reducer::default();
