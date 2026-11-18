@@ -581,15 +581,18 @@ impl Agent {
             //    retries the compile on the handoff view (roadmap item
             //    12's last resort — once per task; a second overflow is
             //    the task's error).
-            let compiled = match self.compile_turn(
-                session,
-                task_id,
-                budget,
-                &capabilities,
-                &facts,
-                prune_checkpoint.as_ref(),
-                &turn_tools,
-            ) {
+            let compiled = match self
+                .compile_turn(
+                    session,
+                    task_id,
+                    budget,
+                    &capabilities,
+                    &facts,
+                    prune_checkpoint.as_ref(),
+                    &turn_tools,
+                )
+                .await
+            {
                 Ok(compiled) => compiled,
                 Err(overrun @ TaskError::Context(ContextError::BudgetExceeded { .. }))
                     if self.config.handoff_compaction
@@ -612,7 +615,8 @@ impl Agent {
                         &facts,
                         prune_checkpoint.as_ref(),
                         &turn_tools,
-                    )?
+                    )
+                    .await?
                 }
                 Err(error) => return Err(error),
             };

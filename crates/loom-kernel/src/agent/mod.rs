@@ -73,7 +73,7 @@ pub const DEFAULT_MAX_TOOL_CONCURRENCY: usize = tools::DEFAULT_MAX_CONCURRENCY;
 /// other knobs have documented defaults and builder setters.
 pub struct Agent {
     provider: Box<dyn ModelProvider>,
-    compiler: Box<dyn ContextCompiler>,
+    compiler: Arc<dyn ContextCompiler>,
     registry: ToolRegistry,
     config: AgentConfig,
     model: String,

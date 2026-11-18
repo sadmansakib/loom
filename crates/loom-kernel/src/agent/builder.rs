@@ -33,7 +33,7 @@ impl Agent {
     ) -> Self {
         Self {
             provider,
-            compiler,
+            compiler: compiler.into(),
             registry,
             config,
             model: model.into(),

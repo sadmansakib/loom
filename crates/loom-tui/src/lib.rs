@@ -67,6 +67,9 @@ const FRAME_TICK: Duration = Duration::from_millis(35);
 /// DESIGN.md "Compact notice": one slot, latest wins, 8 s once the status
 /// bar is uncovered.
 const NOTICE_TTL: Duration = Duration::from_secs(8);
+/// Idle draws happen on state change; this is the keep-alive cadence for
+/// time-driven visuals (notice expiry) that must outlive skipped draws.
+const IDLE_REDRAW: Duration = Duration::from_secs(1);
 
 /// Engine capabilities `loom tui` exposes on top of provider, model,
 /// and effort — the subset of `loom run` flags that improves an
@@ -196,7 +199,10 @@ pub fn run_with_config_and_overrides(
     overrides: loom_core::EngineOverrides,
 ) -> Result<()> {
     init_tui_logging();
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    // Engine turns do synchronous context compilation (BPE tokenization)
+    // inside a poll. A single-threaded runtime would stall input and drawing
+    // for that whole span; worker threads keep the UI responsive.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("create TUI async runtime")?;
@@ -431,6 +437,10 @@ async fn run_interactive(
     let mut sidebar = matches!(crossterm::terminal::size(), Ok((width, _)) if width >= 120);
     let mut should_quit = false;
     let mut last_elapsed = None;
+    // Idle-loop redraw bookkeeping: draw when state changed, else at most
+    // once per IDLE_REDRAW — a static screen costs no repeated draws.
+    let mut need_draw = true;
+    let mut last_draw = std::time::Instant::now();
     let mut picker_state = PickerState::configured(&config);
     let mut picker_loaded = false;
     let mut last_dropped = None;
@@ -724,153 +734,153 @@ async fn run_interactive(
                     }
                     () = tokio::time::sleep(FRAME_TICK) => {
                         reducer.tick(epoch_millis());
-                        if event::poll(Duration::ZERO)? {
-                            let event = event::read()?;
-                            // Esc and ^C cancel through the token. A second
-                            // ^C within two seconds leaves the TUI at once.
-                            if let Event::Key(crossterm::event::KeyEvent {
-                                code: KeyCode::Char('c'),
-                                modifiers: crossterm::event::KeyModifiers::CONTROL,
-                                ..
-                            }) = &event
+                    }
+                    input_evt = async { event::read() }, if event::poll(Duration::ZERO)? => {
+                        let event = input_evt?;
+                        // Esc and ^C cancel through the token. A second
+                        // ^C within two seconds leaves the TUI at once.
+                        if let Event::Key(crossterm::event::KeyEvent {
+                            code: KeyCode::Char('c'),
+                            modifiers: crossterm::event::KeyModifiers::CONTROL,
+                            ..
+                        }) = &event
+                        {
+                            task_control.cancel();
+                            let now = std::time::Instant::now();
+                            if last_ctrl_c
+                                .is_some_and(|last| now.duration_since(last) <= Duration::from_secs(2))
                             {
-                                task_control.cancel();
-                                let now = std::time::Instant::now();
-                                if last_ctrl_c
-                                    .is_some_and(|last| now.duration_since(last) <= Duration::from_secs(2))
-                                {
-                                    should_quit = true;
-                                } else {
-                                    last_ctrl_c = Some(now);
-                                    notice = Some("cancelling… · ^C again to force quit".into());
-                                }
-                                continue;
+                                should_quit = true;
+                            } else {
+                                last_ctrl_c = Some(now);
+                                notice = Some("cancelling… · ^C again to force quit".into());
                             }
-                            // While a task runs, Enter on a slash command must
-                            // run it instead of queueing the command as a
-                            // follow-up for the model.
-                            if let Event::Key(crossterm::event::KeyEvent {
-                                code: KeyCode::Enter,
-                                ..
-                            }) = &event
-                                && input.text.starts_with('/')
-                            {
-                                match input.text.trim() {
-                                    "/help" => help = true,
-                                    "/cancel" => {
-                                        task_control.cancel();
-                                        notice = Some("cancelling…".into());
-                                    }
-                                    "/reasoning" => reducer.toggle_reasoning(),
-                                    "/sidebar" => sidebar = !sidebar,
-                                    "/retry" => {
-                                        if reducer.is_retrying() {
-                                            task_control.retry_now();
-                                            notice = Some("retrying now…".into());
-                                        } else {
-                                            notice =
-                                                Some("nothing is waiting to retry · Esc cancels".into());
-                                        }
-                                    }
-                                    "/quit" => should_quit = true,
-                                    other => {
-                                        notice = Some(format!(
-                                            "{other} is not available while a task runs · Esc cancels"
-                                        ));
+                            continue;
+                        }
+                        // While a task runs, Enter on a slash command must
+                        // run it instead of queueing the command as a
+                        // follow-up for the model.
+                        if let Event::Key(crossterm::event::KeyEvent {
+                            code: KeyCode::Enter,
+                            ..
+                        }) = &event
+                            && input.text.starts_with('/')
+                        {
+                            match input.text.trim() {
+                                "/help" => help = true,
+                                "/cancel" => {
+                                    task_control.cancel();
+                                    notice = Some("cancelling…".into());
+                                }
+                                "/reasoning" => reducer.toggle_reasoning(),
+                                "/sidebar" => sidebar = !sidebar,
+                                "/retry" => {
+                                    if reducer.is_retrying() {
+                                        task_control.retry_now();
+                                        notice = Some("retrying now…".into());
+                                    } else {
+                                        notice =
+                                            Some("nothing is waiting to retry · Esc cancels".into());
                                     }
                                 }
-                                input.text.clear();
-                                input.cursor = 0;
-                                continue;
+                                "/quit" => should_quit = true,
+                                other => {
+                                    notice = Some(format!(
+                                        "{other} is not available while a task runs · Esc cancels"
+                                    ));
+                                }
                             }
-                            // `e` edits a write proposal; commands have no
-                            // proposal to edit, so the key is not theirs.
-                            let pending_is_write =
-                                matches!(pending_approval, Some(approval::Request::Write { .. }));
-                            let pending_is_ask =
-                                matches!(pending_approval, Some(approval::Request::Ask { .. }));
+                            input.text.clear();
+                            input.cursor = 0;
+                            continue;
+                        }
+                        // `e` edits a write proposal; commands have no
+                        // proposal to edit, so the key is not theirs.
+                        let pending_is_write =
+                            matches!(pending_approval, Some(approval::Request::Write { .. }));
+                        let pending_is_ask =
+                            matches!(pending_approval, Some(approval::Request::Ask { .. }));
+                        if pending_is_write
+                            && let Event::Key(crossterm::event::KeyEvent {
+                                code: KeyCode::Char('e'),
+                                ..
+                            }) = &event
+                            && let Some(approval::Request::Write {
+                                path,
+                                content,
+                                reply,
+                            }) = pending_approval.take()
+                        {
+                            let decision = match approval::edit_proposal(&content) {
+                                Some(edited) => loom_core::tools::WriteDecision::Edit(edited),
+                                None => loom_core::tools::WriteDecision::Decline,
+                            };
+                            reducer
+                                .note_event(format!("ApprovalDecided {path} edited"));
+                            let _ = reply.send(decision);
+                            continue;
+                        }
+                        if (pending_is_write || pending_is_ask)
+                            && let Event::Key(crossterm::event::KeyEvent {
+                                code: KeyCode::Char(answer),
+                                ..
+                            }) = &event
+                        {
                             if pending_is_write
-                                && let Event::Key(crossterm::event::KeyEvent {
-                                    code: KeyCode::Char('e'),
-                                    ..
-                                }) = &event
-                                && let Some(approval::Request::Write {
-                                    path,
-                                    content,
-                                    reply,
-                                }) = pending_approval.take()
+                                && let Some(decision) = approval::decision_for_key(*answer)
+                                && let Some(approval::Request::Write { path, reply, .. }) =
+                                    pending_approval.take()
                             {
-                                let decision = match approval::edit_proposal(&content) {
-                                    Some(edited) => loom_core::tools::WriteDecision::Edit(edited),
-                                    None => loom_core::tools::WriteDecision::Decline,
-                                };
-                                reducer
-                                    .note_event(format!("ApprovalDecided {path} edited"));
+                                if *answer == 'a' {
+                                    session_allow.store(
+                                        true,
+                                        std::sync::atomic::Ordering::Relaxed,
+                                    );
+                                }
+                                reducer.note_event(format!(
+                                    "ApprovalDecided {path} {}",
+                                    if decision
+                                        == loom_core::tools::WriteDecision::Decline
+                                    {
+                                        "declined"
+                                    } else {
+                                        "allowed"
+                                    }
+                                ));
                                 let _ = reply.send(decision);
                                 continue;
                             }
-                            if (pending_is_write || pending_is_ask)
-                                && let Event::Key(crossterm::event::KeyEvent {
-                                    code: KeyCode::Char(answer),
-                                    ..
-                                }) = &event
+                            if pending_is_ask
+                                && let Some(allow) = approval::ask_decision_for_key(*answer)
+                                && let Some(approval::Request::Ask { line, reply, .. }) =
+                                    pending_approval.take()
                             {
-                                if pending_is_write
-                                    && let Some(decision) = approval::decision_for_key(*answer)
-                                    && let Some(approval::Request::Write { path, reply, .. }) =
-                                        pending_approval.take()
-                                {
-                                    if *answer == 'a' {
-                                        session_allow.store(
-                                            true,
-                                            std::sync::atomic::Ordering::Relaxed,
-                                        );
-                                    }
-                                    reducer.note_event(format!(
-                                        "ApprovalDecided {path} {}",
-                                        if decision
-                                            == loom_core::tools::WriteDecision::Decline
-                                        {
-                                            "declined"
-                                        } else {
-                                            "allowed"
-                                        }
-                                    ));
-                                    let _ = reply.send(decision);
-                                    continue;
-                                }
-                                if pending_is_ask
-                                    && let Some(allow) = approval::ask_decision_for_key(*answer)
-                                    && let Some(approval::Request::Ask { line, reply, .. }) =
-                                        pending_approval.take()
-                                {
-                                    reducer.note_event(format!(
-                                        "ApprovalDecided {line} {}",
-                                        if allow { "allowed" } else { "denied" }
-                                    ));
-                                    let _ = reply.send(allow);
-                                    continue;
-                                }
+                                reducer.note_event(format!(
+                                    "ApprovalDecided {line} {}",
+                                    if allow { "allowed" } else { "denied" }
+                                ));
+                                let _ = reply.send(allow);
+                                continue;
                             }
-                            route_event(
-                                event,
-                                || terminal.size().map(|size| size.width.saturating_sub(scene_views::SIDEBAR_WIDTH)),
-                                (&mut thread_scroll_back, &mut sidebar_scroll_back),
-                                &mut KeyContext {
-                                    input: &mut input,
-                                    workspace: &config.workspace,
-                                    help: &mut help,
-                                    picker: &mut picker,
-                                    sidebar: &mut sidebar,
-                                    quit: &mut should_quit,
-                                    pending_task: &mut pending_task,
-                                    pending_display_prompt: &mut pending_display_prompt,
-                                    control: Some(&task_control),
-                                    reducer: &mut reducer,
-                                    redraw: &mut redraw,
-                                },
-                            )?;
                         }
+                        route_event(
+                            event,
+                            || terminal.size().map(|size| size.width.saturating_sub(scene_views::SIDEBAR_WIDTH)),
+                            (&mut thread_scroll_back, &mut sidebar_scroll_back),
+                            &mut KeyContext {
+                                input: &mut input,
+                                workspace: &config.workspace,
+                                help: &mut help,
+                                picker: &mut picker,
+                                sidebar: &mut sidebar,
+                                quit: &mut should_quit,
+                                pending_task: &mut pending_task,
+                                pending_display_prompt: &mut pending_display_prompt,
+                                control: Some(&task_control),
+                                reducer: &mut reducer,
+                                redraw: &mut redraw,
+                            },
+                        )?;
                     }
                 }
                 if should_quit {
@@ -904,6 +914,7 @@ async fn run_interactive(
             last_elapsed = Some(started_at.elapsed());
             last_dropped = Some(sink.dropped());
             reducer.reconcile_session(session);
+            need_draw = true;
         }
 
         let covered = help
@@ -913,50 +924,59 @@ async fn run_interactive(
             || compare.is_some()
             || accounts.is_some()
             || info.is_some();
+        let had_notice = notice.is_some();
         tick_notice(&mut notice, &mut notice_clock, covered);
-        terminal.draw(|frame| {
-            let session_label = active.as_ref().map(|(_, session)| session.id.to_string());
-            draw_live(
-                frame,
-                &LiveFrame {
-                    reducer: &reducer,
-                    input: &input.text,
-                    cursor: input.cursor,
-                    help,
-                    picker,
-                    sidebar,
-                    elapsed: last_elapsed,
-                    dropped: last_dropped,
-                    thread_scroll_back,
-                    sidebar_scroll_back,
-                    pricing: picker_state.selected().pricing,
-                    input_editor: &input,
-                    file_index: &file_index,
-                    recent: &recent,
-                    approval: pending_approval.as_ref(),
-                    notice: notice.as_deref(),
-                    palette_selected,
-                    sessions: sessions.as_ref(),
-                    overlay: context_open.then_some(crate::terminal::Overlay::Context),
-                    tools: tools.as_ref(),
-                    compare: compare.as_ref(),
-                    accounts: accounts.as_ref(),
-                    info: info.as_ref(),
-                    context_items: &context_items,
-                    context_selected,
-                    context_command: context_command.line(),
-                    config: &config,
-                    session_id: session_label.as_deref(),
-                    capabilities: picker_state.selected().capabilities,
-                    workspace: &workspace_label(&config.workspace),
-                    effort: &format!("{:?}", config.reasoning_effort).to_lowercase(),
-                },
-            );
-        })?;
+        if had_notice && notice.is_none() {
+            need_draw = true;
+        }
+        if need_draw || last_draw.elapsed() >= IDLE_REDRAW {
+            terminal.draw(|frame| {
+                let session_label = active.as_ref().map(|(_, session)| session.id.to_string());
+                draw_live(
+                    frame,
+                    &LiveFrame {
+                        reducer: &reducer,
+                        input: &input.text,
+                        cursor: input.cursor,
+                        help,
+                        picker,
+                        sidebar,
+                        elapsed: last_elapsed,
+                        dropped: last_dropped,
+                        thread_scroll_back,
+                        sidebar_scroll_back,
+                        pricing: picker_state.selected().pricing,
+                        input_editor: &input,
+                        file_index: &file_index,
+                        recent: &recent,
+                        approval: pending_approval.as_ref(),
+                        notice: notice.as_deref(),
+                        palette_selected,
+                        sessions: sessions.as_ref(),
+                        overlay: context_open.then_some(crate::terminal::Overlay::Context),
+                        tools: tools.as_ref(),
+                        compare: compare.as_ref(),
+                        accounts: accounts.as_ref(),
+                        info: info.as_ref(),
+                        context_items: &context_items,
+                        context_selected,
+                        context_command: context_command.line(),
+                        config: &config,
+                        session_id: session_label.as_deref(),
+                        capabilities: picker_state.selected().capabilities,
+                        workspace: &workspace_label(&config.workspace),
+                        effort: &format!("{:?}", config.reasoning_effort).to_lowercase(),
+                    },
+                );
+            })?;
+            need_draw = false;
+            last_draw = std::time::Instant::now();
+        }
         if should_quit {
             return Ok(());
         }
         if event::poll(FRAME_TICK)? {
+            need_draw = true;
             let event = event::read()?;
             let key_pressed = matches!(event, Event::Key(_));
             // The sessions screen owns every key while it is open.
@@ -1693,6 +1713,7 @@ async fn run_interactive(
         if redraw {
             terminal.clear()?;
             redraw = false;
+            need_draw = true;
         }
         if let Some(task) = pending_task.take() {
             pending_task = Some(task);

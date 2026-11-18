@@ -43,9 +43,12 @@ impl Agent {
 
     /// Compiles one turn's model request from durable state (§8): the
     /// compiler owns every context decision; the loop only passes it
-    /// the inputs.
+    /// the inputs. Runs on the blocking pool — tokenization and projection
+    /// are synchronous CPU work, and the engine future is polled inline in
+    /// the UI loop, so doing this on the executor would freeze input and
+    /// drawing for the whole compile.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn compile_turn(
+    pub(super) async fn compile_turn(
         &self,
         session: &Session,
         task_id: TaskId,
@@ -55,24 +58,36 @@ impl Agent {
         prune_checkpoint: Option<&PruneCheckpoint>,
         turn_tools: &ToolRegistry,
     ) -> Result<CompiledContext, TaskError> {
-        let task = session
-            .tasks
-            .iter()
-            .find(|task| task.id == task_id)
-            .ok_or_else(|| TaskError::Protocol("task record missing".to_owned()))?;
-        self.compiler
-            .compile(ContextInput {
-                session,
-                tools: turn_tools,
-                task,
-                budget,
-                capabilities,
-                model: &self.model,
-                config: &self.config,
-                facts,
-                prune_checkpoint,
-            })
-            .map_err(std::convert::Into::into)
+        let compiler = Arc::clone(&self.compiler);
+        let session = session.clone();
+        let capabilities = *capabilities;
+        let facts = facts.clone();
+        let checkpoint = prune_checkpoint.cloned();
+        let turn_tools = turn_tools.clone();
+        let model = self.model.clone();
+        let config = self.config.clone();
+        tokio::task::spawn_blocking(move || {
+            let task = session
+                .tasks
+                .iter()
+                .find(|task| task.id == task_id)
+                .ok_or_else(|| TaskError::Protocol("task record missing".to_owned()))?;
+            compiler
+                .compile(ContextInput {
+                    session: &session,
+                    tools: &turn_tools,
+                    task,
+                    budget,
+                    capabilities: &capabilities,
+                    model: &model,
+                    config: &config,
+                    facts: &facts,
+                    prune_checkpoint: checkpoint.as_ref(),
+                })
+                .map_err(std::convert::Into::into)
+        })
+        .await
+        .map_err(|_| TaskError::Internal("context compiler panicked".to_owned()))?
     }
 
     /// The single atomic commit point of a turn (§6.1): the assistant item
