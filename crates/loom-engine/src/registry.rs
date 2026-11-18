@@ -50,7 +50,7 @@ impl ProviderRegistry {
         let Ok(body) = std::fs::read_to_string(registry_path(db_path)) else {
             return Self::default();
         };
-        serde_json::from_str(&body).unwrap_or_else(|error| {
+        let mut registry = serde_json::from_str(&body).unwrap_or_else(|error| {
             tracing::warn!(%error, "ignoring an unreadable provider registry");
             // Registry entries are user-authored, unlike the derived
             // catalog caches: keep the bytes for recovery so a later
@@ -60,7 +60,19 @@ impl ProviderRegistry {
                 registry_path(db_path).with_extension("invalid"),
             );
             Self::default()
-        })
+        });
+        // Enforce on read the same contract `provider add` checks: an
+        // entry shadowing a built-in adapter half-merges with it (its URL
+        // overrides the builtin, its auth does not) and strands picker
+        // selections that can never open the engine.
+        registry.providers.retain(|name, _| match validate_name(name) {
+            Ok(()) => true,
+            Err(reason) => {
+                tracing::warn!(name, reason = %reason, "ignoring an invalid provider registry entry");
+                false
+            }
+        });
+        registry
     }
 
     /// Writes the registry, creating the parent directory as needed.
@@ -197,6 +209,23 @@ mod tests {
             .expect("loads")
             .clone();
         assert!(entry.headers.is_empty());
+        let _ = std::fs::remove_dir_all(db_path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn load_drops_entries_shadowing_builtin_adapters() {
+        let db_path = scratch("builtin-shadow");
+        std::fs::write(
+            registry_path(&db_path),
+            br#"{"providers":{"custom":{"base_url":"https://gw.test/v1","models_url":null},"kilo":{"base_url":"https://kilo.test/v1","models_url":null}}}"#,
+        )
+        .expect("writes");
+        let loaded = ProviderRegistry::load(&db_path);
+        assert!(
+            loaded.get("custom").is_none(),
+            "a builtin-shadowing entry must be dropped on load"
+        );
+        assert!(loaded.get("kilo").is_some(), "valid entries survive");
         let _ = std::fs::remove_dir_all(db_path.parent().expect("parent"));
     }
 
