@@ -140,18 +140,18 @@ impl SessionsScreen {
             self.preview = None;
             return;
         };
-        let Ok(id) = row.id.parse::<loom_core::SessionId>() else {
-            self.preview = None;
-            return;
-        };
+        self.preview = Self::load_preview(db_path, &row.id);
+    }
+
+    /// Loads the preview pane data for one session id. Blocking: reads the
+    /// whole event stream and session, so interactive callers run it off the
+    /// render loop.
+    pub(crate) fn load_preview(db_path: &Path, raw: &str) -> Option<Preview> {
+        let id = raw.parse::<loom_core::SessionId>().ok()?;
         if !db_path.exists() {
-            self.preview = None;
-            return;
+            return None;
         }
-        let Ok(store) = loom_core::store::SqliteStore::open(db_path) else {
-            self.preview = None;
-            return;
-        };
+        let store = loom_core::store::SqliteStore::open(db_path).ok()?;
         let events = store.load_events(&id).unwrap_or_default();
         let model = events.iter().find_map(|envelope| {
             if let EventKind::CapabilitiesResolved { model, .. } = &envelope.kind {
@@ -197,14 +197,21 @@ impl SessionsScreen {
                 (tool_calls, last_answer, files)
             },
         );
-        self.preview = Some(Preview {
+        Some(Preview {
             model: model.unwrap_or_else(|| "unknown".into()),
             events: events.len(),
             tool_calls,
             cached_pct,
             last_answer,
             files,
-        });
+        })
+    }
+
+    /// The session id under the cursor, if any.
+    pub(crate) fn selected_id(&self) -> Option<String> {
+        self.filtered()
+            .get(self.selected)
+            .map(|index| self.rows[*index].id.clone())
     }
 
     /// Routes one keypress; `selected` is clamped to the filtered count.
@@ -584,6 +591,49 @@ mod tests {
             cost_usd: Some(0.0034),
             started_millis: 1_730_000_000_000,
         }
+    }
+
+    #[test]
+    fn rapid_selection_spam_over_a_fat_session_stays_fast() {
+        // Simulates arrow-key spam over multi-day-scale sessions: every
+        // selection change loads a full preview, every list open rebuilds
+        // every session. The budget is generous (10x typical debug timings)
+        // so it only fails on algorithmic regressions.
+        let path =
+            std::env::temp_dir().join(format!("loom-sessions-rapid-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let id = {
+            let store = loom_core::store::SqliteStore::open(&path).unwrap();
+            let id = loom_core::SessionId::new();
+            store.ensure_session(&id).unwrap();
+            let text = "x".repeat(2_000);
+            for index in 0..800u32 {
+                store
+                    .append_item(
+                        &id,
+                        loom_core::kernel::transcript::ItemIndex::from(index),
+                        &loom_core::kernel::transcript::Item::User { text: text.clone() },
+                    )
+                    .unwrap();
+            }
+            id
+        };
+        let raw = id.to_string();
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            assert!(
+                SessionsScreen::load_preview(&path, &raw).is_some(),
+                "preview must load for the selected row"
+            );
+        }
+        let screen = SessionsScreen::load(&path);
+        let elapsed = started.elapsed();
+        assert_eq!(screen.rows.len(), 1);
+        assert!(
+            elapsed.as_millis() < 2_000,
+            "rapid browse of one fat session took {elapsed:?}"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

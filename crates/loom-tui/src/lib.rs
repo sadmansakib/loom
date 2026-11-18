@@ -71,6 +71,13 @@ const NOTICE_TTL: Duration = Duration::from_secs(8);
 /// time-driven visuals (notice expiry) that must outlive skipped draws.
 const IDLE_REDRAW: Duration = Duration::from_secs(1);
 
+/// Whether the idle loop should draw this iteration. Rapid input must not
+/// snowball latency: while events are queued the loop drains the burst and
+/// skips drawing, so a swipe costs one draw at the end, not one per event.
+fn draw_due(need_draw: bool, since_last_draw: Duration, input_pending: bool) -> bool {
+    (need_draw || since_last_draw >= IDLE_REDRAW) && !input_pending
+}
+
 /// Engine capabilities `loom tui` exposes on top of provider, model,
 /// and effort — the subset of `loom run` flags that improves an
 /// interactive session (tools, memory, token saving, spend ceilings).
@@ -427,7 +434,11 @@ async fn run_interactive(
     let mut reducer = Reducer::default();
     let mut input = PromptEditor::default();
     let file_index = workspace_files(&config.workspace);
-    let mut recent = recent::load(&config.db_path);
+    let mut recent: Vec<recent::RecentSession> = Vec::new();
+    // The recent hint full-loads up to RECENT_LIMIT sessions; keep that off
+    // the render loop, including this first load (it delayed first paint).
+    let mut recent_bg: Option<tokio::task::JoinHandle<Vec<recent::RecentSession>>> = None;
+    refresh_recent(&mut recent_bg, &config.db_path);
     let mut thread_scroll_back = 0_usize;
     let mut sidebar_scroll_back = 0_usize;
     let mut pending_display_prompt = None;
@@ -443,6 +454,8 @@ async fn run_interactive(
     let mut last_draw = std::time::Instant::now();
     // In-flight background `/resume`; applied by the idle loop when done.
     let mut resuming: Option<tokio::task::JoinHandle<ResumeOutcome>> = None;
+    let mut sessions_bg: Option<tokio::task::JoinHandle<SessionsBg>> = None;
+    let mut compare_bg: Option<tokio::task::JoinHandle<compare_screen::CompareScreen>> = None;
     let mut picker_state = PickerState::configured(&config);
     let mut picker_loaded = false;
     let mut last_dropped = None;
@@ -672,44 +685,48 @@ async fn run_interactive(
                     break None;
                 }
                 tick_notice(&mut notice, &mut notice_clock, false);
-                terminal.draw(|frame| {
-                    draw_live(
-                        frame,
-                        &LiveFrame {
-                            reducer: &reducer,
-                            input: &input.text,
-                            cursor: input.cursor,
-                            help,
-                            picker,
-                            sidebar,
-                            elapsed: Some(started_at.elapsed()),
-                            dropped: Some(sink.dropped()),
-                            thread_scroll_back,
-                            sidebar_scroll_back,
-                            pricing: picker_state.selected().pricing,
-                            input_editor: &input,
-                            file_index: &file_index,
-                            recent: &recent,
-                            approval: pending_approval.as_ref(),
-                            notice: notice.as_deref(),
-                            palette_selected: 0,
-                            sessions: None,
-                            overlay: None,
-                            tools: None,
-                            compare: None,
-                            accounts: None,
-                            info: None,
-                            context_items: &[],
-                            context_selected: 0,
-                            context_command: None,
-                            config: &config,
-                            session_id: Some(session_id.as_str()),
-                            capabilities: picker_state.selected().capabilities,
-                            workspace: &workspace,
-                            effort: &effort,
-                        },
-                    );
-                })?;
+                // Skip the draw while input is queued — the select below
+                // drains the burst, then one draw catches up.
+                if !event::poll(Duration::ZERO)? {
+                    terminal.draw(|frame| {
+                        draw_live(
+                            frame,
+                            &LiveFrame {
+                                reducer: &reducer,
+                                input: &input.text,
+                                cursor: input.cursor,
+                                help,
+                                picker,
+                                sidebar,
+                                elapsed: Some(started_at.elapsed()),
+                                dropped: Some(sink.dropped()),
+                                thread_scroll_back,
+                                sidebar_scroll_back,
+                                pricing: picker_state.selected().pricing,
+                                input_editor: &input,
+                                file_index: &file_index,
+                                recent: &recent,
+                                approval: pending_approval.as_ref(),
+                                notice: notice.as_deref(),
+                                palette_selected: 0,
+                                sessions: None,
+                                overlay: None,
+                                tools: None,
+                                compare: None,
+                                accounts: None,
+                                info: None,
+                                context_items: &[],
+                                context_selected: 0,
+                                context_command: None,
+                                config: &config,
+                                session_id: Some(session_id.as_str()),
+                                capabilities: picker_state.selected().capabilities,
+                                workspace: &workspace,
+                                effort: &effort,
+                            },
+                        );
+                    })?;
+                }
                 tokio::select! {
                     event = events.recv() => {
                         if let Some(event) = event {
@@ -948,6 +965,45 @@ async fn run_interactive(
             }
             need_draw = true;
         }
+        if sessions_bg
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+            && let Some(handle) = sessions_bg.take()
+        {
+            match handle.await {
+                Ok(SessionsBg::Screen(screen)) => sessions = Some(screen),
+                Ok(SessionsBg::Preview { id, preview }) => {
+                    if let Some(screen) = sessions.as_mut()
+                        && screen.selected_id().as_deref() == Some(id.as_str())
+                    {
+                        screen.preview = preview;
+                    }
+                }
+                Ok(SessionsBg::Notice(message)) => notice = Some(message),
+                Err(_) => notice = Some("sessions task panicked".into()),
+            }
+            need_draw = true;
+        }
+        if compare_bg
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+            && let Some(handle) = compare_bg.take()
+        {
+            match handle.await {
+                Ok(screen) => compare = Some(screen),
+                Err(_) => notice = Some("compare load failed".into()),
+            }
+            need_draw = true;
+        }
+        if recent_bg
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+            && let Some(handle) = recent_bg.take()
+            && let Ok(list) = handle.await
+        {
+            recent = list;
+            need_draw = true;
+        }
         let covered = help
             || sessions.is_some()
             || context_open
@@ -960,7 +1016,9 @@ async fn run_interactive(
         if had_notice && notice.is_none() {
             need_draw = true;
         }
-        if need_draw || last_draw.elapsed() >= IDLE_REDRAW {
+        // With input still queued, skip this draw: handling one event +
+        // one draw per iteration lets fast scrolling snowball latency.
+        if draw_due(need_draw, last_draw.elapsed(), event::poll(Duration::ZERO)?) {
             terminal.draw(|frame| {
                 let session_label = active.as_ref().map(|(_, session)| session.id.to_string());
                 draw_live(
@@ -1019,8 +1077,18 @@ async fn run_interactive(
                 use sessions_screen::SessionsAction;
                 match action {
                     SessionsAction::Consumed => {
-                        if let Some(screen) = sessions.as_mut() {
-                            screen.refresh_preview(&config.db_path);
+                        if let Some(id) = sessions
+                            .as_ref()
+                            .and_then(sessions_screen::SessionsScreen::selected_id)
+                        {
+                            let path = config.db_path.clone();
+                            sessions_bg =
+                                Some(tokio::task::spawn_blocking(move || SessionsBg::Preview {
+                                    preview: sessions_screen::SessionsScreen::load_preview(
+                                        &path, &id,
+                                    ),
+                                    id,
+                                }));
                         }
                         true
                     }
@@ -1045,10 +1113,10 @@ async fn run_interactive(
                         true
                     }
                     SessionsAction::Export(raw) => {
-                        notice = Some(export_session_events(&config, &raw));
-                        if let Some(screen) = sessions.as_mut() {
-                            screen.refresh_preview(&config.db_path);
-                        }
+                        let cfg = config.clone();
+                        sessions_bg = Some(tokio::task::spawn_blocking(move || {
+                            SessionsBg::Notice(export_session_events(&cfg, &raw))
+                        }));
                         true
                     }
                     SessionsAction::Delete(raw) => {
@@ -1056,12 +1124,7 @@ async fn run_interactive(
                             Ok(()) => format!("deleted {raw}"),
                             Err(error) => error,
                         });
-                        let mut screen = sessions_screen::SessionsScreen::load(&config.db_path);
-                        screen.workspace = workspace_label(&config.workspace);
-                        sessions = Some(screen);
-                        if let Some(screen) = sessions.as_mut() {
-                            screen.refresh_preview(&config.db_path);
-                        }
+                        spawn_sessions_reload(&mut sessions_bg, &config);
                         true
                     }
                     SessionsAction::NewSession => {
@@ -1493,13 +1556,8 @@ async fn run_interactive(
                                     }
                                     palette::Action::Help => help = true,
                                     palette::Action::Sessions => {
-                                        let mut screen =
-                                            sessions_screen::SessionsScreen::load(&config.db_path);
-                                        screen.workspace = workspace_label(&config.workspace);
-                                        sessions = Some(screen);
-                                        if let Some(screen) = sessions.as_mut() {
-                                            screen.refresh_preview(&config.db_path);
-                                        }
+                                        notice = Some("loading sessions…".into());
+                                        spawn_sessions_reload(&mut sessions_bg, &config);
                                     }
                                     palette::Action::Context => {
                                         context_open = true;
@@ -1532,9 +1590,11 @@ async fn run_interactive(
                                         accounts = Some(account_screen::AccountScreen::new(list));
                                     }
                                     palette::Action::Compare => {
-                                        compare = Some(compare_screen::CompareScreen::load(
-                                            &config.db_path,
-                                        ));
+                                        let path = config.db_path.clone();
+                                        compare_bg = Some(tokio::task::spawn_blocking(move || {
+                                            compare_screen::CompareScreen::load(&path)
+                                        }));
+                                        notice = Some("loading compare…".into());
                                     }
                                     palette::Action::New => {
                                         clear_live_view(
@@ -1543,9 +1603,8 @@ async fn run_interactive(
                                             &mut event_log,
                                             &mut last_elapsed,
                                             &mut last_dropped,
-                                            &mut recent,
-                                            &config.db_path,
                                         );
+                                        refresh_recent(&mut recent_bg, &config.db_path);
                                         notice = Some("started a new session".into());
                                     }
                                     palette::Action::Clear => {
@@ -1562,9 +1621,8 @@ async fn run_interactive(
                                                 &mut event_log,
                                                 &mut last_elapsed,
                                                 &mut last_dropped,
-                                                &mut recent,
-                                                &config.db_path,
                                             );
+                                            refresh_recent(&mut recent_bg, &config.db_path);
                                             notice = Some("cleared the current session".into());
                                         }
                                     }
@@ -1577,9 +1635,8 @@ async fn run_interactive(
                                                     &mut event_log,
                                                     &mut last_elapsed,
                                                     &mut last_dropped,
-                                                    &mut recent,
-                                                    &config.db_path,
                                                 );
+                                                refresh_recent(&mut recent_bg, &config.db_path);
                                                 notice = Some(match count {
                                                     0 => "no saved sessions to clear".into(),
                                                     1 => "cleared 1 saved session".into(),
@@ -1655,9 +1712,8 @@ async fn run_interactive(
                                                     &mut event_log,
                                                     &mut last_elapsed,
                                                     &mut last_dropped,
-                                                    &mut recent,
-                                                    &config.db_path,
                                                 );
+                                                refresh_recent(&mut recent_bg, &config.db_path);
                                             }
                                             config.read_only = !config.read_only;
                                             notice = Some(if config.read_only {
@@ -2003,15 +2059,12 @@ fn clear_live_view(
     event_log: &mut Vec<loom_core::EventEnvelope>,
     last_elapsed: &mut Option<Duration>,
     last_dropped: &mut Option<u64>,
-    recent: &mut Vec<recent::RecentSession>,
-    db_path: &Path,
 ) {
     *active = None;
     *reducer = Reducer::default();
     event_log.clear();
     *last_elapsed = None;
     *last_dropped = None;
-    *recent = recent::load(db_path);
 }
 
 /// What a finished background `/resume` delivers to the idle loop: the id
@@ -2020,6 +2073,45 @@ type ResumeOutcome = (
     loom_core::SessionId,
     Result<Option<(Session, reducer::Reducer)>, String>,
 );
+
+/// Sessions-screen work moved off the render loop; the idle loop applies
+/// the result when the blocking task finishes.
+enum SessionsBg {
+    Screen(sessions_screen::SessionsScreen),
+    Preview {
+        id: String,
+        preview: Option<sessions_screen::Preview>,
+    },
+    Notice(String),
+}
+
+/// Reloads the sessions list on a blocking thread — the list rebuilds up to
+/// [`sessions_screen::SESSIONS_LIMIT`] full sessions, which stalls the
+/// render loop on a store of multi-day sessions.
+fn spawn_sessions_reload(
+    slot: &mut Option<tokio::task::JoinHandle<SessionsBg>>,
+    config: &EngineConfig,
+) {
+    let path = config.db_path.clone();
+    let workspace = workspace_label(&config.workspace);
+    *slot = Some(tokio::task::spawn_blocking(move || {
+        let mut screen = sessions_screen::SessionsScreen::load(&path);
+        screen.workspace = workspace;
+        screen.refresh_preview(&path);
+        SessionsBg::Screen(screen)
+    }));
+}
+
+/// Refreshes the recent-sessions hint on a blocking thread: it full-loads
+/// up to [`recent::RECENT_LIMIT`] sessions, which stalls the render loop
+/// on a store of multi-day sessions.
+fn refresh_recent(
+    slot: &mut Option<tokio::task::JoinHandle<Vec<recent::RecentSession>>>,
+    db_path: &Path,
+) {
+    let path = db_path.to_owned();
+    *slot = Some(tokio::task::spawn_blocking(move || recent::load(&path)));
+}
 
 /// Swaps the live session for a recorded one so the next task continues it.
 ///
@@ -2450,6 +2542,34 @@ fn init_tui_logging() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rapid_input_burst_does_not_snowball_draw_latency() {
+        // A fast swipe queues hundreds of scroll events; the loop handles
+        // one per iteration. Without the pending-input guard every one of
+        // them also costs a full draw, so latency compounds with queue
+        // depth — this fails if draw_due loses that guard.
+        let mut queued = 250;
+        let (mut draws, mut handled) = (0, 0);
+        let mut need_draw = false;
+        while queued > 0 {
+            queued -= 1;
+            handled += 1;
+            need_draw = true;
+            if draw_due(need_draw, Duration::ZERO, queued > 0) {
+                draws += 1;
+                need_draw = false;
+            }
+        }
+        if draw_due(need_draw, Duration::ZERO, false) {
+            draws += 1;
+        }
+        assert_eq!(handled, 250);
+        assert!(draws <= 2, "one draw per burst, got {draws}");
+        // Idle redraw still fires on timeout, and pending input defers it.
+        assert!(draw_due(false, Duration::from_secs(2), false));
+        assert!(!draw_due(true, Duration::ZERO, true));
+    }
 
     #[test]
     fn base64_matches_the_standard_alphabet_and_padding() {
