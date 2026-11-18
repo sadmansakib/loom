@@ -455,6 +455,8 @@ async fn run_interactive(
     let mut tools: Option<tools_screen::ToolsScreen> = None;
     let mut compare: Option<compare_screen::CompareScreen> = None;
     let mut accounts: Option<account_screen::AccountScreen> = None;
+    // `/stats` (and later `/rewind`) output: a dismiss-on-any-key panel.
+    let mut info: Option<scene_views::InfoPanel> = None;
     let mut event_log: Vec<loom_core::EventEnvelope> = Vec::new();
     // Catalog discovery walks every provider sequentially with 30 s network
     // timeouts. Never block the event loop on it before the first draw: that
@@ -681,6 +683,7 @@ async fn run_interactive(
                             tools: None,
                             compare: None,
                             accounts: None,
+                            info: None,
                             context_items: &[],
                             context_selected: 0,
                             context_command: None,
@@ -905,7 +908,8 @@ async fn run_interactive(
             || context_open
             || tools.is_some()
             || compare.is_some()
-            || accounts.is_some();
+            || accounts.is_some()
+            || info.is_some();
         tick_notice(&mut notice, &mut notice_clock, covered);
         terminal.draw(|frame| {
             let session_label = active.as_ref().map(|(_, session)| session.id.to_string());
@@ -934,6 +938,7 @@ async fn run_interactive(
                     tools: tools.as_ref(),
                     compare: compare.as_ref(),
                     accounts: accounts.as_ref(),
+                    info: info.as_ref(),
                     context_items: &context_items,
                     context_selected,
                     context_command: context_command.line(),
@@ -1348,6 +1353,23 @@ async fn run_interactive(
             } else {
                 false
             };
+            // Info panels (`/stats`, …) are modal like help: any key
+            // dismisses them and never reaches the composer or a task.
+            let handled_by_info = if info.is_some() {
+                match &event {
+                    Event::Key(_) => {
+                        info = None;
+                        true
+                    }
+                    Event::FocusGained
+                    | Event::FocusLost
+                    | Event::Mouse(_)
+                    | Event::Paste(_)
+                    | Event::Resize(..) => false,
+                }
+            } else {
+                false
+            };
             // The palette owns ↑/↓/Enter/Esc while the composer holds a
             // `/` command; every other key falls through and keeps typing.
             let handled_by_palette = if let (Event::Key(key), true) =
@@ -1362,6 +1384,19 @@ async fn run_interactive(
                                     palette::Action::Model | palette::Action::Effort => {
                                         picker = true;
                                     }
+                                    palette::Action::Stats => match active.as_ref() {
+                                        Some((_, session)) => {
+                                            info = Some(scene_views::stats_panel(
+                                                &loom_core::kernel::analytics::session_stats(
+                                                    session,
+                                                ),
+                                            ));
+                                        }
+                                        None => {
+                                            notice =
+                                                Some("no session yet · send a task first".into());
+                                        }
+                                    },
                                     palette::Action::Help => help = true,
                                     palette::Action::Sessions => {
                                         let mut screen =
@@ -1572,6 +1607,7 @@ async fn run_interactive(
                 false
             };
             if !handled_by_help
+                && !handled_by_info
                 && !handled_by_palette
                 && !handled_by_sessions
                 && !handled_by_context
@@ -2029,6 +2065,7 @@ mod tests {
             "/reasoning",
             "/sidebar",
             "/profile",
+            "/stats",
             "/help",
             "/quit",
         ] {

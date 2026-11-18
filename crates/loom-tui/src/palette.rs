@@ -78,6 +78,10 @@ pub const COMMANDS: &[Command] = &[
         blurb: "toggle full or read-only tools",
     },
     Command {
+        name: "/stats",
+        blurb: "turns, tool calls and repeats for this session",
+    },
+    Command {
         name: "/help",
         blurb: "keys and help",
     },
@@ -105,6 +109,7 @@ pub(crate) enum Action {
     Reasoning,
     Sidebar,
     Profile,
+    Stats,
     Help,
     Quit,
     Compare,
@@ -129,6 +134,7 @@ pub(crate) fn action_for(name: &str) -> Option<Action> {
         "/reasoning" => Action::Reasoning,
         "/sidebar" => Action::Sidebar,
         "/profile" => Action::Profile,
+        "/stats" => Action::Stats,
         "/help" => Action::Help,
         "/quit" => Action::Quit,
         "/compare" => Action::Compare,

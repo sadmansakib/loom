@@ -53,6 +53,8 @@ pub(crate) struct LiveFrame<'a> {
     pub(crate) tools: Option<&'a crate::tools_screen::ToolsScreen>,
     pub(crate) compare: Option<&'a crate::compare_screen::CompareScreen>,
     pub(crate) accounts: Option<&'a crate::account_screen::AccountScreen>,
+    /// Dismiss-on-any-key panel (`/stats`, `/rewind` listing).
+    pub(crate) info: Option<&'a crate::scene_views::InfoPanel>,
     /// Largest tool results for the `/context` items list, and the
     /// highlighted row.
     pub(crate) context_items: &'a [crate::context_screen::ContextItem],
@@ -91,6 +93,7 @@ pub(crate) fn draw_live(frame: &mut ratatui::Frame<'_>, view: &LiveFrame<'_>) {
         tools,
         compare,
         accounts,
+        info,
         context_items,
         context_selected,
         ref context_command,
@@ -161,7 +164,7 @@ pub(crate) fn draw_live(frame: &mut ratatui::Frame<'_>, view: &LiveFrame<'_>) {
             // rather than read from the environment inside `draw`.
             depth: Some(crate::theme::Depth::detect()),
             glyph_set: Some(scene_views::glyph_set()),
-            hide_cursor: modal_open,
+            hide_cursor: modal_open || info.is_some(),
         },
     );
     // Overlays sit over the dimmed live scene instead of replacing it.
@@ -182,6 +185,9 @@ pub(crate) fn draw_live(frame: &mut ratatui::Frame<'_>, view: &LiveFrame<'_>) {
         crate::compare_screen::draw(frame, frame.area(), screen, pricing);
     } else if let Some(screen) = accounts {
         crate::account_screen::draw(frame, frame.area(), screen);
+    }
+    if let Some(panel) = info {
+        scene_views::draw_info_box(frame, frame.area(), panel);
     }
 }
 
@@ -222,6 +228,7 @@ mod tests {
             tools: None,
             compare: None,
             accounts: None,
+            info: None,
             context_items: &[],
             context_selected: 0,
             context_command: None,

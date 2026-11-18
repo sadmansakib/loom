@@ -1024,6 +1024,79 @@ fn write_box_lines(path: &str, content: &str, width: u16) -> Vec<Line<'static>> 
     lines
 }
 
+/// Dismiss-on-any-key panel: `/stats` today, `/rewind` listings next.
+pub(crate) struct InfoPanel {
+    pub(crate) title: String,
+    pub(crate) lines: Vec<Line<'static>>,
+}
+
+/// Same numbers `loom stats` prints, as a panel for the live session.
+pub(crate) fn stats_panel(stats: &loom_core::kernel::analytics::SessionStats) -> InfoPanel {
+    let totals = &stats.totals;
+    let mut lines = vec![
+        Line::from(Span::styled(
+            format!(
+                "{} turns · {} tool calls ({} failed, {} malformed)",
+                stats.turns, totals.calls, totals.failed, stats.malformed_calls,
+            ),
+            fg(theme::IVORY),
+        )),
+        Line::from(Span::styled(
+            format!(
+                "identical repeats {} · repairs {} · spills {}",
+                stats.identical_repeats,
+                stats.repairs,
+                stats.spills.len(),
+            ),
+            fg(theme::DIM),
+        )),
+    ];
+    let mut tools: Vec<_> = stats.tools.iter().collect();
+    tools.sort_by(|a, b| b.1.calls.cmp(&a.1.calls).then(a.0.cmp(b.0)));
+    if !tools.is_empty() {
+        lines.push(Line::from(Span::styled("tools by calls:", fg(theme::DIM))));
+        for (name, counts) in tools.into_iter().take(10) {
+            lines.push(Line::from(vec![
+                Span::styled(format!("  {name}  "), fg(theme::IVORY)),
+                Span::styled(
+                    format!("{} ok · {} failed", counts.success, counts.failed),
+                    fg(theme::DIM),
+                ),
+            ]));
+        }
+    }
+    if !stats.skills.is_empty() {
+        let names: Vec<&str> = stats.skills.keys().map(String::as_str).collect();
+        lines.push(Line::from(Span::styled(
+            format!("skills: {}", names.join(", ")),
+            fg(theme::DIM),
+        )));
+    }
+    InfoPanel {
+        title: "Session stats".into(),
+        lines,
+    }
+}
+
+pub(crate) fn draw_info_box(frame: &mut Frame<'_>, area: Rect, panel: &InfoPanel) {
+    let height = (u16::try_from(panel.lines.len()).unwrap_or(u16::MAX - 2) + 2).min(area.height);
+    let modal = crate::modal::centered(area, height);
+    crate::modal::dim_scene(frame, area, modal);
+    frame.render_widget(Clear, modal);
+    frame.render_widget(
+        Paragraph::new(panel.lines.clone()).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(fg(theme::AMBER))
+                .title(Span::styled(
+                    format!(" {} · any key closes ", panel.title),
+                    fg(theme::AMBER).add_modifier(Modifier::BOLD),
+                )),
+        ),
+        modal,
+    );
+}
+
 /// Filtered `/` command list anchored over the composer. Selection is
 /// highlighted in amber; meaning is carried by the `❯` marker as well.
 fn draw_palette(frame: &mut Frame<'_>, area: Rect, input: &str, selected: usize, set: GlyphSet) {
@@ -3296,6 +3369,49 @@ mod approval_render_tests {
         for key in ["[y] once", "[a] session", "[n] deny", "[e] edit first"] {
             assert!(text.contains(key), "key hint `{key}` missing");
         }
+    }
+
+    #[test]
+    fn stats_panel_lists_turns_and_sorted_tools() {
+        use loom_core::kernel::analytics::{SessionStats, ToolCounts};
+        let mut stats = SessionStats::default();
+        stats.turns = 12;
+        stats.malformed_calls = 1;
+        stats.totals.calls = 9;
+        stats.totals.failed = 2;
+        stats.identical_repeats = 3;
+        let mut search = ToolCounts::default();
+        search.calls = 5;
+        search.success = 5;
+        let mut edit = ToolCounts::default();
+        edit.calls = 4;
+        edit.success = 2;
+        edit.failed = 2;
+        stats.tools.insert("edit_file".to_owned(), edit);
+        stats.tools.insert("search".to_owned(), search);
+        let panel = super::stats_panel(&stats);
+        assert_eq!(panel.title, "Session stats");
+        let text = panel
+            .lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("12 turns · 9 tool calls (2 failed, 1 malformed)"),
+            "headline missing: {text}"
+        );
+        assert!(text.contains("identical repeats 3"), "repeats missing");
+        let search_at = text.find("search").expect("search row");
+        let edit_at = text.find("edit_file").expect("edit row");
+        assert!(search_at < edit_at, "busiest tool must list first");
+        assert!(text.contains("5 ok"), "success count missing");
+        assert!(text.contains("2 failed"), "failure count missing");
     }
 
     #[test]
