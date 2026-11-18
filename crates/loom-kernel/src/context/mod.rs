@@ -331,6 +331,14 @@ pub struct PruneCheckpoint {
     /// Transcript length (in items) when the decisions were computed. A
     /// later turn appends past this; the frozen decisions still apply.
     pub upto_item: usize,
+    /// Transcript index of the live brief (the last user item) when the
+    /// decisions were computed. The task-boundary arm compares it with
+    /// the current brief to detect "the task ended": a later brief means
+    /// skill bodies from before it are due to unload (pass 0). Serde
+    /// default 0 keeps pre-field checkpoints loadable — it can trigger
+    /// at most one extra boundary pass after an upgrade.
+    #[serde(default)]
+    pub brief_index: usize,
     /// The frozen stub decisions, in strategy order.
     pub stubs: Vec<StubDecision>,
     /// Frozen argument elisions with their already-elided arguments
@@ -364,6 +372,18 @@ pub struct PruneCheckpoint {
 }
 
 impl PruneCheckpoint {
+    /// Transcript index of the live brief — the last user item, the
+    /// task boundary the pruning passes key on (the same boundary
+    /// `elide_aged_users` exempts).
+    #[must_use]
+    pub fn live_brief_index(session: &Session) -> usize {
+        session
+            .transcript
+            .iter()
+            .rposition(|item| matches!(item, crate::transcript::Item::User { .. }))
+            .unwrap_or(0)
+    }
+
     /// Whether the checkpoint carries any decision at all — the
     /// between-triggers re-apply skips empties so a dormant checkpoint
     /// costs nothing.

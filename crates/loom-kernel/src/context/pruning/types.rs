@@ -40,6 +40,10 @@ pub enum StubReason {
     /// The operator dropped this result from `/context`: it is stubbed
     /// even below the window trigger and outside the reclaim gate.
     OperatorDropped,
+    /// A `load_skill` body retired by task scoping: loaded once per
+    /// task — later in-task loads of the same skill and every body
+    /// from before the live task's brief are stubbed.
+    RetiredSkill,
 }
 
 impl StubReason {
@@ -77,6 +81,9 @@ impl StubReason {
             }
             Self::OperatorDropped => {
                 "[pruned] result omitted by the operator; re-run the call to recover the content"
+            }
+            Self::RetiredSkill => {
+                "[pruned] skill body retired — one load per task; call load_skill again to recover the content"
             }
         }
     }
@@ -124,6 +131,10 @@ pub enum PruneTrigger {
     /// Operator drops (`/context` `x`): the result was stubbed because
     /// the operator asked, even below the window trigger.
     Operator,
+    /// Task-boundary skill retirement (pass 0): `load_skill` bodies
+    /// from before the live task's brief unloaded when the task ended,
+    /// decided below the window trigger.
+    TaskBoundary,
 }
 
 /// One stub decision paired with its estimated reclaim — the unit of

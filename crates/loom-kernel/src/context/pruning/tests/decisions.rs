@@ -23,6 +23,94 @@ fn below_trigger_no_stubs_and_no_checkpoint() {
 }
 
 #[test]
+fn skill_bodies_load_once_per_task_and_retire_at_the_next_brief() {
+    let items = vec![
+        Item::User {
+            text: "task one".to_owned(),
+        },
+        assistant_calls("load", vec![skill_call("s1", "deploy")]),
+        result("s1", &big("# skill: deploy", 30)),
+        assistant_calls("reload", vec![skill_call("s2", "deploy")]),
+        result("s2", &big("# skill: deploy", 30)),
+        Item::User {
+            text: "task two".to_owned(),
+        },
+        assistant_calls("load", vec![skill_call("s3", "deploy")]),
+        result("s3", &big("# skill: deploy", 30)),
+    ];
+    let session = session_with(items);
+    let decisions = decide(
+        &session,
+        &registry(),
+        PruneConfig::default(),
+        &HeuristicEstimator,
+        true,
+        &PruneOps::default(),
+    );
+    // Task one unloaded at the next brief — its first load and the
+    // in-task duplicate alike; task two keeps its one live body.
+    assert_eq!(decisions.stubbed.len(), 2, "{:?}", decisions.stubbed);
+    assert!(
+        decisions
+            .stubbed
+            .iter()
+            .all(|d| d.reason == StubReason::RetiredSkill)
+    );
+    let ids: Vec<&str> = decisions
+        .stubbed
+        .iter()
+        .map(|d| d.call_id.as_str())
+        .collect();
+    assert!(ids.contains(&"s1") && ids.contains(&"s2"), "{ids:?}");
+    assert!(!ids.contains(&"s3"), "{ids:?}");
+}
+
+#[test]
+fn skill_body_unloads_at_the_task_boundary_below_the_window() {
+    let items = vec![
+        Item::User {
+            text: "task one".to_owned(),
+        },
+        assistant_calls("load", vec![skill_call("s1", "deploy")]),
+        result("s1", &big("# skill: deploy", 30)),
+        Item::User {
+            text: "task two".to_owned(),
+        },
+    ];
+    let session = session_with(items);
+    // Far below the window with default config: the boundary arm alone
+    // must fire — "unload at task end" is not a cache trade-off.
+    let compiled = compiler(PruneConfig::default())
+        .compile(input(&session, None))
+        .expect("compiles");
+    let checkpoint = compiled.prune_checkpoint.expect("boundary freeze");
+    assert_eq!(
+        checkpoint
+            .stubs
+            .iter()
+            .map(|d| (d.call_id.as_str(), d.reason))
+            .collect::<Vec<_>>(),
+        vec![("s1", StubReason::RetiredSkill)]
+    );
+    assert_eq!(checkpoint.brief_index, 3);
+    let rendered = messages_serialized(&compiled.request.messages);
+    assert!(rendered.contains("skill body retired"), "{rendered}");
+    assert!(!rendered.contains("# skill: deploy"), "{rendered}");
+
+    // Steady state inside the new task: the arm is quiet, nothing
+    // re-freezes, the projection is byte-stable between turns.
+    let steady = compiler(PruneConfig::default())
+        .compile(input(&session, Some(&checkpoint)))
+        .expect("compiles");
+    assert!(steady.prune_report.is_none());
+    assert_eq!(
+        messages_serialized(&steady.request.messages),
+        rendered,
+        "the frozen stubs re-apply byte-identically"
+    );
+}
+
+#[test]
 fn gate_reclaim_matches_the_report_walk_on_existing_sessions() {
     // Property-style parity check: for the existing session shapes
     // exercised across this module (read stubs, arg/user/reasoning/

@@ -58,6 +58,7 @@ fn handoff_checkpoint_projects_view_and_skips_ordinal_elisions() {
     let session = session_with(items);
     let checkpoint = PruneCheckpoint {
         upto_item: 4,
+        brief_index: 0,
         stubs: Vec::new(),
         elided_args: vec![ArgElision {
             call_id: "c2".to_owned(),

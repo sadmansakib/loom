@@ -133,6 +133,14 @@ fn write_call(id: &str, path: &str) -> ToolCall {
     }
 }
 
+fn skill_call(id: &str, name: &str) -> ToolCall {
+    ToolCall {
+        id: ToolCallId::try_from(id.to_owned()).expect("call id"),
+        name: "load_skill".to_owned(),
+        arguments: ToolArguments::try_from(json!({ "name": name })).expect("args"),
+    }
+}
+
 fn result(id: &str, content: &str) -> Item {
     Item::ToolResult(ToolResult::new(
         ToolCallId::try_from(id.to_owned()).expect("call id"),

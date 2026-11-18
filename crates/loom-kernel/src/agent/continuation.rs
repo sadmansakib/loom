@@ -71,6 +71,7 @@ impl Agent {
         sink.emit(task_id, EventKind::ContextHandoff { turn, chars });
         Ok(Some(PruneCheckpoint {
             upto_item: session.transcript.len(),
+            brief_index: PruneCheckpoint::live_brief_index(session),
             stubs: Vec::new(),
             elided_args: Vec::new(),
             elided_users: Vec::new(),

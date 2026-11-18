@@ -67,6 +67,32 @@ impl DecisionSet {
     }
 }
 
+/// Pass 0 — skill retirement: a `load_skill` body loads once per task
+/// and unloads when the task ends. Every body before the live brief
+/// (the last user item — the same boundary `elide_aged_users` exempts)
+/// is stubbed; within the task only the first load per skill name
+/// survives, because an in-task re-load is an exact duplicate with zero
+/// new information. This pass deliberately ignores the protected tail:
+/// skill bodies are the one result class whose retention is
+/// task-scoped, not recency-scoped. It also runs first and is the
+/// sole owner of skill results — `read_call` skips them, so the
+/// file-read passes (dedupe keeps-newest in particular) can never
+/// fight the keep-first rule here. Like every pass it applies at the
+/// next decision window, then stays frozen between triggers (ADR-011).
+fn retire_skills(facts: &TranscriptFacts, estimator: &dyn TokenEstimator, pass: &mut DecisionSet) {
+    let brief = facts.user_at.last().copied().unwrap_or(0);
+    let mut live: HashSet<&str> = HashSet::new();
+    for result in &facts.results {
+        let Some(skill) = result.skill.as_deref() else {
+            continue;
+        };
+        if result.index >= brief && live.insert(skill) {
+            continue; // the one live body for this task
+        }
+        pass.add(result, StubReason::RetiredSkill, estimator);
+    }
+}
+
 /// Pass 1 — dedupe identical read-only calls, keeping the newest.
 fn dedupe_reads(
     facts: &TranscriptFacts,
@@ -246,6 +272,7 @@ pub(super) fn decide(
     let total_turns = facts.assistant_at.len();
 
     let mut pass = DecisionSet::default();
+    retire_skills(&facts, estimator, &mut pass);
     dedupe_reads(&facts, protected_from, estimator, &mut pass);
     supersede_reads(&facts, protected_from, estimator, &mut pass);
     stub_stale_errors(

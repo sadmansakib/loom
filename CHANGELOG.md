@@ -3,6 +3,33 @@
 All notable changes to Loom. Format loosely follows Keep a Changelog; this
 project versions by iteration, not semver.
 
+## 2026-11 — Skills: personal directory and explicit TUI invocation
+
+- `feat(pruning)`: skill bodies are task-scoped — loaded once per task,
+  then retired to a one-line stub at the next task's brief (in-task
+  duplicate loads retire the same way; the live body survives). A new
+  `RetiredSkill` stub reason marks them; operator pins still win. Task
+  end is detected in the compiler via the live brief (last user item)
+  moving past the frozen checkpoint's `brief_index`, firing a new
+  `TaskBoundary` arm below the window trigger — at most one cache miss
+  per task, and byte-stable between boundaries.
+- `feat(skills)`: skills are on by default in the CLI and TUI (the
+  model-driven half of dual invocation: facts menu + `load_skill`
+  without passing a flag); `--skills` is a kept no-op, and the bare /
+  eval arm still strips them so the frozen protocol is byte-identical.
+- `feat(skills)`: skills load primarily from the personal skills
+  directory (`$LOOM_CONFIG_DIR`/`$XDG_CONFIG_HOME`/`~/.config` under
+  `loom/skills/`), falling back to the workspace's neutral
+  `.agents/skills/`; a same-name personal skill wins. The engine stays
+  environment-free (ADR-008): frontends pass the path via
+  `EngineConfig::native_skills_dir`, so the frozen eval suite is
+  unaffected.
+- `feat(tui)`: `/skill NAME [prompt]` — the explicit half of the skills
+  seam. It submits a task that tells the model to call `load_skill`
+  first, so the load rides the normal tool path (budgets, telemetry,
+  confinement). Bare `/skill` shows usage plus the on-disk menu;
+  `/skill` without `--skills` says so.
+
 ## 2026-11 — LSP client fixes and coverage
 
 - `fix(lsp)`: language servers now inherit `HOME`, `CARGO_HOME`,

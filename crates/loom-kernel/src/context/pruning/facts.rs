@@ -26,6 +26,10 @@ pub(super) struct ResultFacts {
     /// [`TranscriptFacts::call_meta`] — the metadata is owned once per
     /// call, not cloned per result (review item 3.2).
     pub(super) read_call: Option<usize>,
+    /// Skill name for a `load_skill` result: skill bodies are owned by
+    /// the task-scoped retirement pass alone, so they carry no
+    /// `read_call` and never enter the file-read passes.
+    pub(super) skill: Option<String>,
 }
 
 /// Facts about one assistant tool call, for argument elision.
@@ -80,6 +84,9 @@ pub(super) struct CallMeta {
     pub(super) name: String,
     pub(super) args: String,
     pub(super) reads: Vec<String>,
+    /// The skill name a `load_skill` call targets (`None` for every
+    /// other call) — the key of the task-scoped retirement pass.
+    pub(super) skill: Option<String>,
 }
 
 /// Everything the strategy passes reason over, collected in two
@@ -129,11 +136,20 @@ impl<'a> TranscriptFacts<'a> {
             if let Item::Assistant(assistant) = item {
                 for call in &assistant.tool_calls {
                     let reads = read_paths(registry, &call.name, &call.arguments);
+                    let skill = if call.name == "load_skill" {
+                        call.arguments
+                            .get("name")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_owned)
+                    } else {
+                        None
+                    };
                     meta_by_id.insert(call.id.as_str(), call_meta.len());
                     call_meta.push(CallMeta {
                         name: call.name.clone(),
                         args: call.arguments.to_string(),
                         reads,
+                        skill,
                     });
                 }
             }
@@ -194,9 +210,12 @@ impl<'a> TranscriptFacts<'a> {
                     }
                 }
                 Item::ToolResult(result) => {
-                    let read_call = meta_by_id
-                        .get(result.call_id.as_str())
-                        .copied()
+                    let meta = meta_by_id.get(result.call_id.as_str()).copied();
+                    let skill = meta.and_then(|meta| call_meta[meta].skill.clone());
+                    // Skill bodies retire by task scope (pass 0), not by
+                    // the file-read passes' recency/supersede logic.
+                    let read_call = meta
+                        .filter(|_| skill.is_none())
                         .filter(|&meta| is_read_only(&call_meta[meta].name));
                     if !result.effects.files_written.is_empty()
                         || !result.effects.files_deleted.is_empty()
@@ -212,6 +231,7 @@ impl<'a> TranscriptFacts<'a> {
                         bytes: serialized_size(item),
                         tokens: estimate_serialized(estimator, item),
                         read_call,
+                        skill,
                     });
                 }
                 Item::User { .. } => user_at.push(index),

@@ -1,7 +1,9 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::model::Message;
 use crate::session::Session;
+use crate::transcript::Item;
 
 use super::config::PruneConfig;
 use super::ops::{PruneOps, PruneOpsHandle};
@@ -218,6 +220,7 @@ impl ContextCompiler for PruningContextCompiler {
                             } else {
                                 session.transcript.len()
                             },
+                            brief_index: PruneCheckpoint::live_brief_index(session),
                             stubs: decisions.stubbed,
                             elided_args: decisions.elided_args,
                             elided_users: decisions.elided_users,
@@ -298,7 +301,22 @@ impl ContextCompiler for PruningContextCompiler {
         // honors the action. Once a frozen checkpoint carries every
         // pending drop, the arm stays quiet and the projection is stable.
         let drops_pending = pending_drops(session, checkpoint.as_ref(), &ops);
-        if window_triggered || age_masking || phase_masking || elision_enabled || drops_pending {
+        // Task-boundary arm: a skill body loads once per task and
+        // unloads when the task ends. There is no "task end" event
+        // here, but the transcript shows it — the live brief moved past
+        // the brief the frozen decisions were built for. Like operator
+        // drops it runs below the window trigger and outside the
+        // reclaim gate (the unload is a semantic, not a cache
+        // trade-off), and once the re-freeze records the new brief the
+        // arm goes quiet, so it costs at most one cache miss per task.
+        let boundary_pending = skill_retirement_pending(session, checkpoint.as_ref());
+        if window_triggered
+            || age_masking
+            || phase_masking
+            || elision_enabled
+            || drops_pending
+            || boundary_pending
+        {
             let mut decisions = decide(
                 session,
                 tools,
@@ -325,6 +343,7 @@ impl ContextCompiler for PruningContextCompiler {
             let already =
                 self.cached_frozen_reclaim(session, checkpoint.as_ref(), &*self.estimator);
             if drops_pending
+                || boundary_pending
                 || candidate_reclaim
                     >= already.saturating_add(u64::from(self.config.min_reclaim_tokens))
             {
@@ -333,6 +352,8 @@ impl ContextCompiler for PruningContextCompiler {
                         PruneTrigger::Window
                     } else if drops_pending {
                         PruneTrigger::Operator
+                    } else if boundary_pending {
+                        PruneTrigger::TaskBoundary
                     } else {
                         PruneTrigger::AgeMask
                     },
@@ -365,6 +386,7 @@ impl ContextCompiler for PruningContextCompiler {
                     } else {
                         session.transcript.len()
                     },
+                    brief_index: PruneCheckpoint::live_brief_index(session),
                     stubs: decisions.stubbed,
                     elided_args: decisions.elided_args,
                     elided_users: decisions.elided_users,
@@ -389,6 +411,33 @@ impl ContextCompiler for PruningContextCompiler {
         compiled.stubbed_calls = stubbed_calls;
         Ok(compiled)
     }
+}
+
+/// Whether a task boundary passed since the frozen decisions were
+/// built and a `load_skill` result from before the live brief is still
+/// unstubbed — the compiler's "task ended" signal. Mirrors pass 0's
+/// boundary (`retire_skills`) without running a full decision walk.
+/// Fresh sessions are quiet: with no frozen checkpoint the arm still
+/// requires a retired-skill candidate before the live brief, and a
+/// first compile's brief has nothing before it.
+fn skill_retirement_pending(session: &Session, frozen: Option<&PruneCheckpoint>) -> bool {
+    let brief = PruneCheckpoint::live_brief_index(session);
+    if frozen.is_some_and(|frozen| frozen.brief_index >= brief) {
+        return false;
+    }
+    let mut skill_ids: HashSet<&str> = HashSet::new();
+    for item in &session.transcript {
+        if let Item::Assistant(assistant) = item {
+            for call in &assistant.tool_calls {
+                if call.name == "load_skill" {
+                    skill_ids.insert(call.id.as_str());
+                }
+            }
+        }
+    }
+    session.transcript[..brief].iter().any(|item| {
+        matches!(item, Item::ToolResult(result) if skill_ids.contains(result.call_id.as_str()))
+    })
 }
 
 /// Whether the operator dropped a result the frozen checkpoint does not
