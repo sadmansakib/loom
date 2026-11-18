@@ -1192,7 +1192,7 @@ impl Reducer {
     pub fn selected_call_id(&self) -> Option<&str> {
         match &self.selected {
             Some(Selection::ToolCall { call_id, .. }) => Some(call_id),
-            Some(Selection::Turn(_)) | Some(Selection::ToolGroup(_)) | None => None,
+            Some(Selection::Turn(_) | Selection::ToolGroup(_)) | None => None,
         }
     }
 
@@ -1236,7 +1236,7 @@ impl Reducer {
                 Some(ToolStatus::Cancelled { started: true }) => partition.interrupted += 1,
                 // ToolStatus is non_exhaustive; unknown settled statuses had
                 // no result, so they count as not run.
-                Some(ToolStatus::Cancelled { started: false }) | None | Some(_) => {
+                Some(ToolStatus::Cancelled { started: false } | _) | None => {
                     partition.not_run += 1;
                 }
             }
@@ -1264,7 +1264,9 @@ impl Reducer {
         self.retries
             .iter()
             .map(|record| {
-                record.discarded_reasoning_tokens.saturating_add(record.discarded_text_tokens)
+                record
+                    .discarded_reasoning_tokens
+                    .saturating_add(record.discarded_text_tokens)
             })
             .sum()
     }
@@ -1282,9 +1284,7 @@ impl Reducer {
                 }
                 _ => None,
             })
-            .or_else(|| {
-                (!self.provisional.text.is_empty()).then(|| self.provisional.text.clone())
-            })
+            .or_else(|| (!self.provisional.text.is_empty()).then(|| self.provisional.text.clone()))
     }
 
     /// Committed assistant turns usable as history depth.
@@ -1308,7 +1308,8 @@ impl Reducer {
             .usage
             .input_tokens
             .saturating_add(self.usage.output_tokens);
-        (turns > 0 && tokens > 0).then(|| 1_000_000.0 / tokens as f64)
+        (turns > 0 && tokens > 0)
+            .then(|| 1_000_000.0 / f64::from(u32::try_from(tokens).unwrap_or(u32::MAX)))
     }
 
     /// Retains the engine's authoritative successful run record.

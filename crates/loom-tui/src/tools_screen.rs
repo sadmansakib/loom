@@ -55,6 +55,11 @@ pub(crate) struct ToolsScreen {
     /// Completed calls per tool in this session, for the wireframe's count
     /// column. Derived from the event log, never invented.
     calls: BTreeMap<String, usize>,
+    /// Deferred-catalog size and surface snapshot from the live engine
+    /// (`with_mcp_surface`). `None` until a session attaches — then the
+    /// surface block hides rather than guess.
+    deferred: Option<usize>,
+    loaded: Option<Vec<String>>,
     /// Snapshot of the persisted writes choice, refreshed by the owner
     /// after a toggle.
     pub(crate) writes_allowed: bool,
@@ -101,9 +106,21 @@ impl ToolsScreen {
             mcp,
             selected: 0,
             calls: BTreeMap::new(),
+            deferred: None,
+            loaded: None,
             writes_allowed: loom_core::tools::trust::writes_allowed(workspace),
             command: crate::command_line::CommandLine::default(),
         }
+    }
+
+    /// Attaches the live engine's deferred-catalog size and loaded
+    /// surface. Pull model: refreshed whenever the screen opens or
+    /// retries — the loop never emits protocol events for surface
+    /// changes.
+    pub(crate) fn with_mcp_surface(mut self, deferred: usize, loaded: Vec<String>) -> Self {
+        self.deferred = Some(deferred);
+        self.loaded = Some(loaded);
+        self
     }
 
     /// Count completed tool calls from the recorded events. The wireframe's
@@ -223,7 +240,12 @@ fn detail_lines(
 
 #[allow(clippy::too_many_lines)] // two-column table plus per-tool detail pane
 pub(crate) fn draw(frame: &mut Frame<'_>, area: Rect, screen: &ToolsScreen) {
-    let height = area.height.clamp(14, 26);
+    // The surface block can add a dozen lines below the server list,
+    // so the modal grows with it; short terminals still clamp down
+    // and clip the list tail, as they always have.
+    let height = area
+        .height
+        .clamp(14, if screen.deferred.is_some() { 34 } else { 26 });
     let modal = crate::modal::centered(area, height);
     crate::modal::dim_scene(frame, area, modal);
     frame.render_widget(Clear, modal);
@@ -326,6 +348,42 @@ pub(crate) fn draw(frame: &mut Frame<'_>, area: Rect, screen: &ToolsScreen) {
         }
         lines.push(Line::from(row));
     }
+    // Surface block: what the current task's compiles actually carry,
+    // next to the declaration list above. Hidden until a session
+    // attaches (deferred/loaded are None) rather than guessing.
+    if let Some(deferred) = screen.deferred
+        && let Some(loaded) = &screen.loaded
+    {
+        if deferred > 0 {
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "  {deferred} deferred tools · found with mcp_search_tools, \
+                     loaded with mcp_load_tools",
+                ),
+                dim,
+            )));
+        }
+        lines.push(Line::from(Span::styled("LOADED ON THE SURFACE", amber)));
+        if loaded.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "  none — the model loads tools per job",
+                dim,
+            )));
+        } else {
+            for name in loaded.iter().take(8) {
+                lines.push(Line::from(vec![
+                    Span::styled("  ● ", Style::default().fg(theme::SAGE)),
+                    Span::styled(name.clone(), ivory),
+                ]));
+            }
+            if loaded.len() > 8 {
+                lines.push(Line::from(Span::styled(
+                    format!("  +{} more", loaded.len() - 8),
+                    dim,
+                )));
+            }
+        }
+    }
     frame.render_widget(Paragraph::new(lines), columns[0]);
     let detail = detail_lines(screen, amber, dim, ivory);
     frame.render_widget(
@@ -342,10 +400,21 @@ pub(crate) fn draw(frame: &mut Frame<'_>, area: Rect, screen: &ToolsScreen) {
                 if rows[2].width < 100 {
                     "↑↓ move · [/permission] · [/retry] · Esc back".to_owned()
                 } else {
+                    let counts = match &screen.loaded {
+                        Some(loaded) => format!(
+                            "   ·   {} built-in · {} MCP · {} loaded",
+                            BUILT_IN.len(),
+                            screen.mcp.len(),
+                            loaded.len()
+                        ),
+                        None => format!(
+                            "   ·   {} built-in · {} MCP",
+                            BUILT_IN.len(),
+                            screen.mcp.len()
+                        ),
+                    };
                     format!(
-                        "↑↓ move · [/permission] permission · [/retry] retry server · Esc back   ·   {} built-in · {} MCP",
-                        BUILT_IN.len(),
-                        screen.mcp.len()
+                        "↑↓ move · [/permission] permission · [/retry] retry server · Esc back{counts}"
                     )
                 },
                 dim,
@@ -369,9 +438,47 @@ mod tests {
             }],
             selected: 5,
             calls: BTreeMap::from([("write_file".to_owned(), 3)]),
+            deferred: None,
+            loaded: None,
             writes_allowed: false,
             command: crate::command_line::CommandLine::default(),
         }
+    }
+
+    #[test]
+    fn draw_lists_deferred_count_and_loaded_surface() {
+        let text_of = |tools: &ToolsScreen| {
+            let backend = TestBackend::new(130, 60);
+            let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
+            terminal
+                .draw(|frame| draw(frame, Rect::new(0, 0, 130, 60), tools))
+                .expect("draw");
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect::<String>()
+        };
+        let loaded: Vec<String> = (1..=9).map(|n| format!("mcp_mock_tool_{n}")).collect();
+        let full = text_of(&screen().with_mcp_surface(57, loaded));
+        assert!(full.contains("57 deferred tools"));
+        assert!(full.contains("LOADED ON THE SURFACE"));
+        assert!(full.contains("mcp_mock_tool_1"));
+        assert!(full.contains("+1 more"));
+        assert!(full.contains("9 loaded"));
+        // Some(empty) is a live engine with nothing loaded yet: the
+        // block shows the empty-state line, the footer says 0.
+        let empty = text_of(&screen().with_mcp_surface(0, Vec::new()));
+        assert!(empty.contains("LOADED ON THE SURFACE"));
+        assert!(empty.contains("none — the model loads tools per job"));
+        assert!(empty.contains("0 loaded"));
+        assert!(!empty.contains("deferred tools"));
+        // No engine attached: the block hides rather than guess.
+        let bare = text_of(&screen());
+        assert!(!bare.contains("LOADED ON THE SURFACE"));
+        assert!(!bare.contains("loaded"));
     }
 
     #[test]

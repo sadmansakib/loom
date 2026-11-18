@@ -156,14 +156,17 @@ pub(super) fn draw(
                     ),
                 ]));
             }
-            selected_anchor = selected_anchor.or(cancelled_turn_block(
+            let cancelled_anchor = cancelled_turn_block(
                 &mut lines,
                 reducer,
                 *turn_number,
                 display_turn,
                 width.saturating_sub(2),
                 set,
-            ));
+            );
+            if selected_anchor.is_none() {
+                selected_anchor = Some(cancelled_anchor);
+            }
             continue;
         }
         if collapsed && Some(*turn_number) != last_turn_key {
@@ -440,9 +443,7 @@ pub(super) fn draw(
             }
         }
     }
-    if completed
-        && let Some(answer) = reducer.final_answer()
-    {
+    if completed && let Some(answer) = reducer.final_answer() {
         lines.push(Line::from(""));
         lines.extend(thread::relevant_files_lines(&answer));
     }
@@ -637,16 +638,16 @@ fn cancelled_calls(reducer: &Reducer, turn_key: u32) -> Vec<CancelledCall> {
 
 fn cancelled_call(reducer: &Reducer, call_id: String, name: &str) -> CancelledCall {
     let tool = reducer.tools.get(&call_id);
-    let arguments = tool.map_or_else(
-        || None,
-        |tool| tool.arguments.clone(),
-    );
+    let arguments = tool.map_or_else(|| None, |tool| tool.arguments.clone());
     CancelledCall {
         arguments,
         status: tool.and_then(|tool| tool.status),
         content: tool.and_then(|tool| tool.content_head.clone()),
         duration_ms: tool.and_then(|tool| {
-            Some(tool.completed_at_millis?.saturating_sub(tool.started_at_millis?))
+            Some(
+                tool.completed_at_millis?
+                    .saturating_sub(tool.started_at_millis?),
+            )
         }),
         call_id,
         name: name.to_owned(),
@@ -655,7 +656,7 @@ fn cancelled_call(reducer: &Reducer, call_id: String, name: &str) -> CancelledCa
 
 fn group_of(status: Option<&ToolStatus>) -> ToolGroup {
     match status {
-        Some(ToolStatus::Success) | Some(ToolStatus::Error(_)) => ToolGroup::Completed,
+        Some(ToolStatus::Success | ToolStatus::Error(_)) => ToolGroup::Completed,
         Some(ToolStatus::Cancelled { started: true }) => ToolGroup::Interrupted,
         _ => ToolGroup::NotRun,
     }
@@ -678,7 +679,7 @@ fn cancelled_turn_block<'a>(
     display_turn: Option<u32>,
     width: usize,
     set: crate::glyphs::GlyphSet,
-) -> Option<usize> {
+) -> usize {
     let turn_label =
         display_turn.map_or_else(|| "history".to_owned(), |number| format!("turn {number}"));
     let anchor = lines.len();
@@ -694,7 +695,7 @@ fn cancelled_turn_block<'a>(
     } else {
         format!("committed · {usage}")
     };
-    let gap = usize::from(width)
+    let gap = width
         .saturating_sub(left.chars().count() + right.chars().count() + 2)
         .max(1);
     lines.push(Line::from(vec![
@@ -714,73 +715,93 @@ fn cancelled_turn_block<'a>(
         fg(theme::DIM),
     )));
 
-    for group in [ToolGroup::Completed, ToolGroup::Interrupted, ToolGroup::NotRun] {
-        let members: Vec<&CancelledCall> = calls
-            .iter()
-            .filter(|call| group_of(call.status.as_ref()) == group)
-            .collect();
-        if members.is_empty() {
-            continue;
-        }
-        let (glyph, color, word) = match group {
-            ToolGroup::Completed => (Glyph::Check, theme::SAGE, "completed"),
-            ToolGroup::Interrupted => (Glyph::Warning, theme::AMBER, "interrupted"),
-            ToolGroup::NotRun => (Glyph::Pending, theme::DIM, "not run"),
-        };
-        let group_selected = matches!(
-            reducer.selected,
-            Some(Selection::ToolGroup(selected)) if selected == group
-        );
-        let mut header_style = fg(color);
-        if group_selected {
-            header_style = header_style.add_modifier(Modifier::BOLD);
-        }
+    for group in [
+        ToolGroup::Completed,
+        ToolGroup::Interrupted,
+        ToolGroup::NotRun,
+    ] {
+        cancelled_group_rows(lines, reducer, &calls, group, width, set);
+    }
+
+    lines.extend(cancelled_notice_lines(&calls, turn_key, set));
+    lines.push(Line::from(""));
+    anchor
+}
+
+/// One ledger group: header row, up to three member rows (all rows when the
+/// group is expanded), and a `⠇ N more · ^O` collapse tail.
+fn cancelled_group_rows(
+    lines: &mut Vec<Line<'_>>,
+    reducer: &Reducer,
+    calls: &[CancelledCall],
+    group: ToolGroup,
+    width: usize,
+    set: crate::glyphs::GlyphSet,
+) {
+    let members: Vec<&CancelledCall> = calls
+        .iter()
+        .filter(|call| group_of(call.status.as_ref()) == group)
+        .collect();
+    if members.is_empty() {
+        return;
+    }
+    let (glyph, color, word) = match group {
+        ToolGroup::Completed => (Glyph::Check, theme::SAGE, "completed"),
+        ToolGroup::Interrupted => (Glyph::Warning, theme::AMBER, "interrupted"),
+        ToolGroup::NotRun => (Glyph::Pending, theme::DIM, "not run"),
+    };
+    let group_selected = matches!(
+        reducer.selected,
+        Some(Selection::ToolGroup(selected)) if selected == group
+    );
+    let mut header_style = fg(color);
+    if group_selected {
+        header_style = header_style.add_modifier(Modifier::BOLD);
+    }
+    lines.push(rail_existing(
+        Rail::Committed,
+        Line::from(Span::styled(
+            format!("{} {word} {}", glyphs::glyph(glyph, set), members.len()),
+            header_style,
+        )),
+    ));
+    let expanded = reducer.expanded_groups.contains(&group);
+    let shown = if expanded {
+        &members[..]
+    } else {
+        &members[..members.len().min(3)]
+    };
+    for call in shown {
+        lines.extend(render_live_tool_row(
+            reducer,
+            Rail::Committed,
+            width,
+            &call.name,
+            call.arguments.as_deref().unwrap_or("{}"),
+            call.status,
+            call.content.as_deref(),
+            call.duration_ms,
+            false,
+            false,
+            false,
+            &call.call_id,
+            false,
+            set,
+        ));
+    }
+    let hidden = members.len() - shown.len();
+    if hidden > 0 {
         lines.push(rail_existing(
             Rail::Committed,
             Line::from(Span::styled(
-                format!("{} {word} {}", glyphs::glyph(glyph, set), members.len()),
-                header_style,
-            )),
-        ));
-        let expanded = reducer.expanded_groups.contains(&group);
-        let shown = if expanded {
-            &members[..]
-        } else {
-            &members[..members.len().min(3)]
-        };
-        for call in shown {
-            lines.extend(render_live_tool_row(
-                reducer,
-                Rail::Committed,
-                width,
-                &call.name,
-                call.arguments.as_deref().unwrap_or("{}"),
-                call.status,
-                call.content.as_deref(),
-                call.duration_ms,
-                false,
-                false,
-                false,
-                &call.call_id,
-                false,
-                set,
-            ));
-        }
-        let hidden = members.len() - shown.len();
-        if hidden > 0 {
-            lines.push(rail_existing(Rail::Committed, Line::from(Span::styled(
                 format!(
                     "{} {hidden} more {word} · ^O",
                     glyphs::glyph(Glyph::Spinner, set)
                 ),
                 fg(theme::DIM),
-            ))));
-        }
+            )),
+        ));
     }
-
-    lines.extend(cancelled_notice_lines(&calls, turn_key, set));
-    lines.push(Line::from(""));
-    Some(anchor)
 }
 
 /// The notice under the ledger. The read-only claim is only made when every
@@ -907,12 +928,10 @@ fn failed_turn_heading(
     set: crate::glyphs::GlyphSet,
 ) -> Line<'static> {
     let label = engine_turn.map_or_else(|| "history".to_owned(), |turn| format!("turn {turn}"));
-    let reason = reducer
-        .failure
-        .as_ref()
-        .map_or_else(|| "failed".to_owned(), |failure| {
-            format!("failed · {}", failure.title)
-        });
+    let reason = reducer.failure.as_ref().map_or_else(
+        || "failed".to_owned(),
+        |failure| format!("failed · {}", failure.title),
+    );
     let usage = turn_usage(reducer, turn_key, false);
     let right = if usage.is_empty() {
         String::new()
@@ -936,7 +955,10 @@ fn failed_turn_heading(
             format!("  {}", glyphs::glyph(Glyph::Cross, set)),
             fg(theme::CORAL),
         ),
-        Span::styled(format!(" {reason}"), fg(theme::CORAL).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            format!(" {reason}"),
+            fg(theme::CORAL).add_modifier(Modifier::BOLD),
+        ),
     ];
     let left = spans
         .iter()
@@ -1028,7 +1050,10 @@ fn turn_call_outcomes(reducer: &Reducer, turn_key: u32) -> (usize, usize) {
         .iter()
         .filter(|id| {
             matches!(
-                reducer.tools.get(id.as_str()).and_then(|tool| tool.status.as_ref()),
+                reducer
+                    .tools
+                    .get(id.as_str())
+                    .and_then(|tool| tool.status.as_ref()),
                 Some(ToolStatus::Error(_))
             )
         })

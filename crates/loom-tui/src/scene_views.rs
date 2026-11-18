@@ -347,12 +347,11 @@ pub fn draw_live_scrolled(
         let turns = reducer.committed_turns();
         match reducer.task.status {
             Some(TaskStatus::Completed) => Some(format!("history: {turns} turns")),
-            Some(TaskStatus::Cancelled) => {
-                Some(format!("session keeps {turns} turns of history"))
-            }
-            Some(TaskStatus::Failed) => reducer.failure.as_ref().map(|failure| {
-                format!("session intact at turn {}", failure.intact_turn)
-            }),
+            Some(TaskStatus::Cancelled) => Some(format!("session keeps {turns} turns of history")),
+            Some(TaskStatus::Failed) => reducer
+                .failure
+                .as_ref()
+                .map(|failure| format!("session intact at turn {}", failure.intact_turn)),
             _ => None,
         }
     } else {
@@ -1497,7 +1496,9 @@ fn header_state(
         Some(TaskStatus::Running) => (glyphs::glyph(Glyph::Spinner, set), "running", theme::AMBER),
         Some(TaskStatus::Completed) => (glyphs::glyph(Glyph::Check, set), "completed", theme::SAGE),
         Some(TaskStatus::Failed) => (glyphs::glyph(Glyph::Cross, set), "failed", theme::CORAL),
-        Some(TaskStatus::Cancelled) => (glyphs::glyph(Glyph::Cancel, set), "cancelled", theme::AMBER),
+        Some(TaskStatus::Cancelled) => {
+            (glyphs::glyph(Glyph::Cancel, set), "cancelled", theme::AMBER)
+        }
         // Idle is quiet: the word carries the meaning, no glyph needed.
         _ => ("", "idle", theme::DIM),
     }
@@ -4068,6 +4069,216 @@ mod retry_scene_tests {
                 assert!(!text.contains("Task failed ·"), "raw reason leaked\n{text}");
             }
         }
+    }
+
+    #[test]
+    fn cancel_mid_batch_renders_the_three_group_ledger_and_keeps_real_results() {
+        let mut reducer = Reducer::default();
+        reducer.begin_task("Inspect every module for the event sink.");
+        for event in events(include_str!("../tests/fixtures/cancel-mid-batch.ndjson")) {
+            reducer.reduce(&event, event.timestamp_millis.unwrap_or(0));
+        }
+        let partition = reducer.tool_partition();
+        assert_eq!(
+            (
+                partition.total(),
+                partition.completed(),
+                partition.completed_ok,
+                partition.completed_failed,
+                partition.interrupted,
+                partition.not_run
+            ),
+            (20, 7, 6, 1, 8, 5)
+        );
+        // calls == results: every completed call kept real content; the
+        // transcript ToolResult bodies arrive via session reconcile.
+        for tool in reducer.tools.values() {
+            if matches!(
+                tool.status,
+                Some(
+                    loom_core::kernel::transcript::ToolStatus::Success
+                        | loom_core::kernel::transcript::ToolStatus::Error(_)
+                )
+            ) {
+                assert!(
+                    tool.content_head
+                        .as_deref()
+                        .is_some_and(|head| !head.is_empty()),
+                    "completed call {} lost its result",
+                    tool.name
+                );
+            }
+        }
+        for (width, height, set) in [
+            (140, 40, GlyphSet::Unicode),
+            (140, 40, GlyphSet::Ascii),
+            (70, 24, GlyphSet::Ascii),
+        ] {
+            let text = render_plain(&reducer, width, height, set);
+            // Thread-side strings appear at every width; the ledger split
+            // lives in the sidebar, which narrow layouts hide.
+            let expected: &[&str] = if width >= 90 {
+                &[
+                    "cancelled by you",
+                    "completed 7",
+                    "6 ok · 1 error",
+                    "real results kept",
+                    "interrupted 8",
+                    "not run 5",
+                    "Nothing was lost.",
+                    "next task sees exactly what ran.",
+                    "These were read-only, so none did.",
+                ]
+            } else {
+                &[
+                    "cancelled by you",
+                    "completed 7",
+                    "interrupted 8",
+                    "not run 5",
+                ]
+            };
+            for expected in expected {
+                assert!(text.contains(expected), "{expected} missing\n{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn cancelled_write_names_the_side_effects() {
+        let mut reducer = Reducer::default();
+        reducer.begin_task("Patch the event sink.");
+        for event in events(include_str!("../tests/fixtures/cancel-write.ndjson")) {
+            reducer.reduce(&event, event.timestamp_millis.unwrap_or(0));
+        }
+        let text = render_plain(&reducer, 140, 40, GlyphSet::Unicode);
+        assert!(text.contains("Nothing was lost."), "notice missing\n{text}");
+        assert!(
+            text.contains("side effects: write_file"),
+            "write side effect not named\n{text}"
+        );
+        assert!(
+            text.contains("Check the working tree."),
+            "working-tree advice missing\n{text}"
+        );
+    }
+
+    #[test]
+    fn five_turn_complete_run_reports_record_efficiency_and_tools() {
+        let mut reducer = Reducer::default();
+        reducer.begin_task("Map the event flow across the workspace.");
+        for event in events(include_str!("../tests/fixtures/five-turn-complete.ndjson")) {
+            reducer.reduce(&event, event.timestamp_millis.unwrap_or(0));
+        }
+        assert_eq!(reducer.usage.input_tokens, 45_625);
+        assert_eq!(reducer.usage.output_tokens, 1_827);
+        assert_eq!(reducer.tool_partition().total(), 12);
+        let text = render_plain(&reducer, 140, 40, GlyphSet::Unicode);
+        for expected in [
+            "RUN RECORD",
+            "turns 5",
+            "requests 5",
+            "retries 0",
+            "TOOLS · 12 CALLS",
+            "11 ok",
+            "InvalidInput 1",
+            "tasks / turn 0.20",
+            "tasks / M tokens 21.1",
+            "EndTurn",
+        ] {
+            assert!(text.contains(expected), "{expected} missing\n{text}");
+        }
+        assert!(
+            text.contains("src/sink.rs:12-30"),
+            "relevant file refs missing\n{text}"
+        );
+    }
+
+    #[test]
+    fn never_retried_failure_fixtures_render_their_card_copy() {
+        for (fixture, expected, action) in [
+            (
+                include_str!("../tests/fixtures/auth-rejected.ndjson"),
+                "The key was rejected. Not retried.",
+                "/account to fix the key.",
+            ),
+            (
+                include_str!("../tests/fixtures/context-full.ndjson"),
+                "The context is full. Not retried.",
+                "/compact, or start /new.",
+            ),
+            (
+                include_str!("../tests/fixtures/invalid-request.ndjson"),
+                "The request was rejected as invalid. Not retried.",
+                "/export the run record and report it.",
+            ),
+            (
+                include_str!("../tests/fixtures/protocol-malformed.ndjson"),
+                "The provider sent a malformed stream. Not retried.",
+                "/export the run record and report it.",
+            ),
+        ] {
+            let mut reducer = Reducer::default();
+            reducer.begin_task("Explain the failure.");
+            for event in events(fixture) {
+                reducer.reduce(&event, event.timestamp_millis.unwrap_or(0));
+            }
+            let text = render_plain(&reducer, 140, 40, GlyphSet::Unicode);
+            assert!(text.contains(expected), "{expected} missing\n{text}");
+            assert!(text.contains(action), "{action} missing\n{text}");
+        }
+    }
+
+    #[test]
+    fn unknown_failure_is_reported_with_the_raw_reason_and_export() {
+        let mut reducer = Reducer::default();
+        reducer.begin_task("Explain the failure.");
+        for event in events(include_str!("../tests/fixtures/unknown-failure.ndjson")) {
+            reducer.reduce(&event, event.timestamp_millis.unwrap_or(0));
+        }
+        let text = render_plain(&reducer, 140, 40, GlyphSet::Unicode);
+        assert!(
+            text.contains("kaboom: the provider exploded"),
+            "raw reason missing\n{text}"
+        );
+        assert!(text.contains("/export"), "export action missing\n{text}");
+    }
+
+    #[test]
+    fn terminal_state_snapshots_render_at_every_layout_checkpoint() {
+        let mut out = String::new();
+        let mut cancelled = Reducer::default();
+        cancelled.begin_task("Inspect every module for the event sink.");
+        for event in events(include_str!("../tests/fixtures/cancel-mid-batch.ndjson")) {
+            cancelled.reduce(&event, event.timestamp_millis.unwrap_or(0));
+        }
+        push_snapshots(
+            &mut out,
+            &cancelled,
+            "cancelled mid-batch",
+            1_760_000_008_000,
+        );
+        let mut completed = Reducer::default();
+        completed.begin_task("Map the event flow across the workspace.");
+        for event in events(include_str!("../tests/fixtures/five-turn-complete.ndjson")) {
+            completed.reduce(&event, event.timestamp_millis.unwrap_or(0));
+        }
+        push_snapshots(
+            &mut out,
+            &completed,
+            "five-turn complete",
+            1_760_000_009_000,
+        );
+        let mut failed = Reducer::default();
+        failed.begin_task("Explain the failure.");
+        for event in events(include_str!("../tests/fixtures/auth-rejected.ndjson")) {
+            failed.reduce(&event, event.timestamp_millis.unwrap_or(0));
+        }
+        push_snapshots(&mut out, &failed, "auth rejected", 1_760_000_000_050);
+        let path = "tests/snapshots/terminal-states.snap";
+        if std::env::var("UPDATE_TUI_SNAPSHOTS").is_ok() {
+            std::fs::write(path, &out).unwrap();
+        }
+        assert_eq!(out, include_str!("../tests/snapshots/terminal-states.snap"));
     }
 
     #[test]

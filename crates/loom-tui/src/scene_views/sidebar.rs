@@ -514,15 +514,21 @@ pub(super) fn draw_runtime_sidebar(
                 vec![
                     heading("TASK"),
                     {
-                        let glyph = crate::glyphs::glyph(crate::glyphs::Glyph::Cancel, super::glyph_set());
+                        let glyph =
+                            crate::glyphs::glyph(crate::glyphs::Glyph::Cancel, super::glyph_set());
                         let gap = usize::from(content.width)
-                            .saturating_sub("Cancelled".chars().count() + elapsed_label.chars().count() + 2)
+                            .saturating_sub(
+                                "Cancelled".chars().count() + elapsed_label.chars().count() + 2,
+                            )
                             .max(1);
                         Line::from(vec![
                             Span::styled(format!("{glyph} "), fg(theme::AMBER)),
-                            Span::styled("Cancelled", fg(theme::AMBER).add_modifier(Modifier::BOLD)),
+                            Span::styled(
+                                "Cancelled",
+                                fg(theme::AMBER).add_modifier(Modifier::BOLD),
+                            ),
                             Span::raw(" ".repeat(gap)),
-                            Span::styled(elapsed_label.clone(), fg(theme::DIM)),
+                            Span::styled(elapsed_label, fg(theme::DIM)),
                         ])
                     },
                     muted(&format!(
@@ -540,10 +546,7 @@ pub(super) fn draw_runtime_sidebar(
                 vec![
                     heading("RUN SO FAR"),
                     muted(&format!("turns committed {}", reducer.committed_turns())),
-                    muted(&format!(
-                        "tool calls {}",
-                        reducer.tool_partition().total()
-                    )),
+                    muted(&format!("tool calls {}", reducer.tool_partition().total())),
                     {
                         let cost = format_run_cost(reducer, pricing)
                             .unwrap_or_else(|| "not reported".to_owned());
@@ -553,22 +556,17 @@ pub(super) fn draw_runtime_sidebar(
                         Line::from(vec![
                             Span::styled(cost, fg(theme::AMBER).add_modifier(Modifier::BOLD)),
                             Span::raw(" ".repeat(cost_gap)),
-                            Span::styled(period.clone(), fg(theme::DIM)),
+                            Span::styled(period, fg(theme::DIM)),
                         ])
                     },
-                    muted(&format!(
-                        "events dropped {}",
-                        options.dropped.unwrap_or(0)
-                    )),
+                    muted(&format!("events dropped {}", options.dropped.unwrap_or(0))),
                 ],
             ),
         ]),
         _ => None,
     };
 
-    if !terminal
-        && let Some(summary) = &reducer.summary
-    {
+    if !terminal && let Some(summary) = &reducer.summary {
         let census = if summary.model_requests > 0 {
             format!(
                 "final request census {} tokens",
@@ -821,11 +819,11 @@ fn grouped_events(events: &[String]) -> Vec<(String, String, u32)> {
             continue;
         };
         let name = name.to_owned();
-        if let Some((_, last_name, count)) = grouped.last_mut() {
-            if *last_name == name {
-                *count += 1;
-                continue;
-            }
+        if let Some((_, last_name, count)) = grouped.last_mut()
+            && *last_name == name
+        {
+            *count += 1;
+            continue;
         }
         grouped.push((sequence.to_owned(), name, 1));
     }
@@ -844,9 +842,17 @@ fn run_record_lines(
     let set = super::glyph_set();
     let failed = reducer.task.status == Some(TaskStatus::Failed);
     let (glyph, word, color) = if failed {
-        (crate::glyphs::glyph(crate::glyphs::Glyph::Cross, set), "failed", theme::CORAL)
+        (
+            crate::glyphs::glyph(crate::glyphs::Glyph::Cross, set),
+            "failed",
+            theme::CORAL,
+        )
     } else {
-        (crate::glyphs::glyph(crate::glyphs::Glyph::Check, set), "success", theme::SAGE)
+        (
+            crate::glyphs::glyph(crate::glyphs::Glyph::Check, set),
+            "success",
+            theme::SAGE,
+        )
     };
     let mut lines = vec![
         heading(&format!(
@@ -954,10 +960,7 @@ fn tools_record_lines(reducer: &Reducer) -> Vec<Line<'static>> {
 /// reducer-derived formulas, not the provider bill.
 fn efficiency_lines(reducer: &Reducer) -> Vec<Line<'static>> {
     let rate = |value: Option<f64>, places: usize| {
-        value.map_or_else(
-            || "n/a".to_owned(),
-            |number| format!("{number:.places$}"),
-        )
+        value.map_or_else(|| "n/a".to_owned(), |number| format!("{number:.places$}"))
     };
     vec![
         heading("EFFICIENCY"),
@@ -1049,7 +1052,10 @@ fn stacked_bar(parts: [(u64, Color); 3], width: u16) -> Line<'static> {
         };
         assigned += cells;
         if cells > 0 {
-            spans.push(Span::styled("█".repeat(cells as usize), fg(*color)));
+            spans.push(Span::styled(
+                "█".repeat(usize::try_from(cells).unwrap_or(usize::MAX)),
+                fg(*color),
+            ));
         }
     }
     Line::from(spans)

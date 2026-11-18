@@ -6,7 +6,7 @@ use std::path::Path;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use loom_core::TaskControl;
 
-use crate::input::{expand_file_mentions, PromptEditor};
+use crate::input::{PromptEditor, expand_file_mentions};
 use crate::reducer::Reducer;
 
 #[allow(clippy::too_many_arguments)]
@@ -468,10 +468,10 @@ mod tests {
 
     #[test]
     fn terminal_states_select_rows_and_up_at_top_recalls_the_last_task() {
-        use loom_core::kernel::event::{EventEnvelope, EventKind, EVENT_SCHEMA_VERSION};
+        use loom_core::TaskControl;
+        use loom_core::kernel::event::{EVENT_SCHEMA_VERSION, EventEnvelope, EventKind};
         use loom_core::kernel::id::TaskId;
         use loom_core::kernel::session::TaskStatus;
-        use loom_core::TaskControl;
 
         let mut reducer = Reducer::default();
         reducer.begin_task("check the ledger");
@@ -480,7 +480,7 @@ mod tests {
             schema_version: EVENT_SCHEMA_VERSION,
             timestamp_millis: None,
             sequence,
-            task_id: task_id.clone(),
+            task_id,
             kind,
         };
         reducer.reduce(&envelope(1, EventKind::TaskStarted), 0);

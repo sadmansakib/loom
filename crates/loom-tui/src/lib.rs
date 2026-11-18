@@ -1721,7 +1721,8 @@ async fn run_interactive(
                                     }
                                     palette::Action::Copy => {
                                         notice = Some(
-                                            match reducer.final_answer()
+                                            match reducer
+                                                .final_answer()
                                                 .filter(|answer| !answer.trim().is_empty())
                                             {
                                                 Some(answer) => {
@@ -1908,9 +1909,6 @@ fn discovered_models(
         None => Vec::new(),
     }
 }
-
-/// Replays the buffered run events through a [`TraceWriter`] so `/export`
-/// produces the same NDJSON + manifest layout as `loom run --trace`.
 
 /// Standard base64 with padding; OSC 52 carries clipboard bytes as base64.
 fn base64(data: &[u8]) -> String {
