@@ -84,6 +84,11 @@ pub(super) fn draw(
         })
         .collect::<BTreeMap<_, _>>();
 
+    let completed = reducer.task.status == Some(loom_core::kernel::session::TaskStatus::Completed);
+    // Completed view: settled turns collapse to one line; ^O expands them all.
+    let collapsed = completed && !reducer.expanded.tools;
+    let last_turn_key = reducer.execution_turns.keys().next_back().copied();
+
     for (turn_number, turn) in &reducer.execution_turns {
         let display_turn = turn
             .engine_turn
@@ -130,29 +135,55 @@ pub(super) fn draw(
         if turn_selected {
             selected_anchor = Some(lines.len());
         }
-        lines.push(turn_heading(
-            *turn_number,
-            display_turn,
-            width.saturating_sub(2),
-            streaming,
-            retrying,
-            turn_selected,
-            rail,
-            reducer,
-            set,
-        ));
+        if collapsed && Some(*turn_number) != last_turn_key {
+            // One settled line per earlier turn; ^O expands everything.
+            lines.push(settled_turn_line(
+                *turn_number,
+                display_turn,
+                width.saturating_sub(2),
+                turn_selected,
+                reducer,
+                set,
+            ));
+            continue;
+        }
+        if collapsed {
+            // The final turn is the answer; it stays open.
+            lines.push(answer_turn_heading(
+                *turn_number,
+                display_turn,
+                width.saturating_sub(2),
+                turn_selected,
+                reducer,
+                set,
+            ));
+        } else {
+            lines.push(turn_heading(
+                *turn_number,
+                display_turn,
+                width.saturating_sub(2),
+                streaming,
+                retrying,
+                turn_selected,
+                rail,
+                reducer,
+                set,
+            ));
+        }
 
-        for input in &turn.user_inputs {
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("{} ", glyphs::glyph(Glyph::Prompt, set)),
-                    fg(theme::AMBER),
-                ),
-                Span::styled(
-                    input.as_str(),
-                    fg(theme::IVORY).add_modifier(Modifier::BOLD),
-                ),
-            ]));
+        if !collapsed {
+            for input in &turn.user_inputs {
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        format!("{} ", glyphs::glyph(Glyph::Prompt, set)),
+                        fg(theme::AMBER),
+                    ),
+                    Span::styled(
+                        input.as_str(),
+                        fg(theme::IVORY).add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+            }
         }
 
         for (retry_index, retry) in reducer
@@ -368,6 +399,12 @@ pub(super) fn draw(
             }
         }
     }
+    if completed
+        && let Some(answer) = reducer.final_answer()
+    {
+        lines.push(Line::from(""));
+        lines.extend(thread::relevant_files_lines(&answer));
+    }
     for (retry_index, retry) in reducer.retries.iter().enumerate() {
         if !rendered_retries.contains(&retry_index) {
             lines.push(Line::from(vec![
@@ -510,6 +547,144 @@ fn turn_usage(reducer: &Reducer, turn_key: u32, streaming: bool) -> String {
         parts.push(seconds(end.saturating_sub(start)));
     }
     parts.join(" · ")
+}
+
+/// One-line summary of a settled turn in the collapsed completed view:
+/// `● turn N ✓ 4 calls · 9,870 in · 301 out` with a dim ^O affordance.
+fn settled_turn_line(
+    turn_key: u32,
+    engine_turn: Option<u32>,
+    width: usize,
+    selected: bool,
+    reducer: &Reducer,
+    set: crate::glyphs::GlyphSet,
+) -> Line<'static> {
+    let label = engine_turn.map_or_else(|| "history".to_owned(), |turn| format!("turn {turn}"));
+    let (calls, errors) = turn_call_outcomes(reducer, turn_key);
+    let calls_label = if errors > 0 {
+        format!(
+            "{calls} calls, {errors} error{}",
+            if errors == 1 { "" } else { "s" }
+        )
+    } else {
+        format!("{calls} calls")
+    };
+    let usage = turn_usage(reducer, turn_key, false);
+    let mut summary = format!("{} {calls_label}", glyphs::glyph(Glyph::Check, set));
+    if !usage.is_empty() {
+        summary.push_str(" · ");
+        summary.push_str(&usage);
+    }
+    let mut spans = vec![
+        Span::styled(
+            format!("{} ", glyphs::glyph(Glyph::Bullet, set)),
+            fg(theme::AMBER),
+        ),
+        Span::styled(
+            label,
+            fg(if selected { theme::AMBER } else { theme::DIM }).add_modifier(if selected {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            }),
+        ),
+        Span::styled(format!("  {summary}"), fg(theme::SAGE)),
+    ];
+    let left = spans
+        .iter()
+        .map(|span| span.content.chars().count())
+        .sum::<usize>();
+    let gap = width.saturating_sub(left).saturating_sub(2);
+    spans.push(Span::styled(
+        format!(" {} ", glyphs::glyph(Glyph::Horizontal, set).repeat(gap)),
+        fg(theme::BORDER),
+    ));
+    spans.push(Span::styled("^O".to_owned(), fg(theme::DIM)));
+    rail_line(Rail::Committed, spans)
+}
+
+/// Heading of the final turn in the completed view: `● turn N answer` in
+/// sage with the committed usage and stop reason right-aligned.
+fn answer_turn_heading(
+    turn_key: u32,
+    engine_turn: Option<u32>,
+    width: usize,
+    selected: bool,
+    reducer: &Reducer,
+    set: crate::glyphs::GlyphSet,
+) -> Line<'static> {
+    let label = engine_turn.map_or_else(|| "history".to_owned(), |turn| format!("turn {turn}"));
+    let usage = turn_usage(reducer, turn_key, false);
+    let right = if usage.is_empty() {
+        "EndTurn".to_owned()
+    } else {
+        format!("{usage} · EndTurn")
+    };
+    let mut spans = vec![
+        Span::styled(
+            format!("{} ", glyphs::glyph(Glyph::Bullet, set)),
+            fg(theme::AMBER),
+        ),
+        Span::styled(
+            label,
+            fg(if selected { theme::AMBER } else { theme::DIM }).add_modifier(if selected {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            }),
+        ),
+        Span::styled(
+            format!("  {}", glyphs::glyph(Glyph::Check, set)),
+            fg(theme::SAGE),
+        ),
+        Span::styled(" answer", fg(theme::SAGE).add_modifier(Modifier::BOLD)),
+    ];
+    let left = spans
+        .iter()
+        .map(|span| span.content.chars().count())
+        .sum::<usize>();
+    let gap = width
+        .saturating_sub(left)
+        .saturating_sub(right.chars().count())
+        .saturating_sub(2);
+    spans.push(Span::styled(
+        format!(" {} ", glyphs::glyph(Glyph::Horizontal, set).repeat(gap)),
+        fg(theme::BORDER),
+    ));
+    spans.push(Span::styled(right, fg(theme::DIM)));
+    rail_line(Rail::Committed, spans)
+}
+
+/// Tool calls observed for one turn: (total, errors). Every call the trace
+/// shows for the turn is counted once, from transcript bodies or the
+/// settled tool states.
+fn turn_call_outcomes(reducer: &Reducer, turn_key: u32) -> (usize, usize) {
+    let Some(turn) = reducer.execution_turns.get(&turn_key) else {
+        return (0, 0);
+    };
+    let mut call_ids: Vec<String> = Vec::new();
+    for item in &turn.transcript {
+        if let Item::Assistant(message) = item {
+            for call in &message.tool_calls {
+                call_ids.push(call.id.to_string());
+            }
+        }
+    }
+    for id in reducer.tools.keys() {
+        if reducer.tool_call_turn(id) == Some(turn_key) && !call_ids.iter().any(|seen| seen == id) {
+            call_ids.push(id.clone());
+        }
+    }
+    let errors = call_ids
+        .iter()
+        .filter(|id| {
+            matches!(
+                reducer.tools.get(id.as_str()).and_then(|tool| tool.status.as_ref()),
+                Some(ToolStatus::Error(_))
+            )
+        })
+        .count();
+    (call_ids.len(), errors)
 }
 
 fn turn_duration(reducer: &Reducer, turn: u32) -> String {

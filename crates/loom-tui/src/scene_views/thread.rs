@@ -743,9 +743,154 @@ fn inline_spans(text: &str) -> Vec<Span<'static>> {
 }
 
 fn flush_plain(spans: &mut Vec<Span<'static>>, plain: &mut String) {
-    if !plain.is_empty() {
-        spans.push(Span::styled(std::mem::take(plain), fg(theme::IVORY)));
+    let text = std::mem::take(plain);
+    if text.is_empty() {
+        return;
     }
+    // Plain runs keep their ivory, but `path.rs:123` references the answer
+    // cites become blue underlined so the design rule "paths are blue" holds.
+    let references = file_refs(&text);
+    if references.is_empty() {
+        spans.push(Span::styled(text, fg(theme::IVORY)));
+        return;
+    }
+    let mut rest = text.as_str();
+    for reference in &references {
+        let needle = reference.label();
+        if let Some(position) = rest.find(needle.as_str()) {
+            if position > 0 {
+                spans.push(Span::styled(rest[..position].to_owned(), fg(theme::IVORY)));
+            }
+            spans.push(Span::styled(
+                needle.clone(),
+                fg(theme::BLUE).add_modifier(Modifier::UNDERLINED),
+            ));
+            rest = &rest[position + needle.len()..];
+        }
+    }
+    spans.push(Span::styled(rest.to_owned(), fg(theme::IVORY)));
+}
+
+/// A `path/to/file.rs:123-130` reference found in answer prose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FileRef {
+    /// Cited file path, without the line part.
+    pub path: String,
+    /// First cited line.
+    pub start: u32,
+    /// Last cited line when the reference is a range.
+    pub end: Option<u32>,
+}
+
+impl FileRef {
+    /// The full `path:start` or `path:start-end` citation text.
+    pub fn label(&self) -> String {
+        match self.end {
+            Some(end) => format!("{}:{}-{}", self.path, self.start, end),
+            None => format!("{}:{}", self.path, self.start),
+        }
+    }
+}
+
+fn is_path_char(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '/' | '-')
+}
+
+fn parse_line_range(chars: &[char]) -> Option<(u32, Option<u32>, usize)> {
+    let mut index = 0;
+    let mut start = String::new();
+    while index < chars.len() && chars[index].is_ascii_digit() {
+        start.push(chars[index]);
+        index += 1;
+    }
+    if start.is_empty() {
+        return None;
+    }
+    let start: u32 = start.parse().ok()?;
+    if index + 1 < chars.len() && chars[index] == '-' {
+        let mut end = String::new();
+        let mut scan = index + 1;
+        while scan < chars.len() && chars[scan].is_ascii_digit() {
+            end.push(chars[scan]);
+            scan += 1;
+        }
+        if !end.is_empty() {
+            let end: u32 = end.parse().ok()?;
+            return Some((start, Some(end), scan));
+        }
+    }
+    Some((start, None, index))
+}
+
+/// Scans prose for file citations: a path-looking token containing a dot,
+/// followed by `:line` or `:line-line`. Display-only heuristic, so a
+/// version string like `v1.2:3` can pass; nothing downstream trusts it.
+pub(super) fn file_refs(text: &str) -> Vec<FileRef> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut references = Vec::new();
+    let mut token = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        let character = chars[index];
+        if is_path_char(character) {
+            token.push(character);
+            index += 1;
+            continue;
+        }
+        if character == ':'
+            && token.contains('.')
+            && !token.starts_with('.')
+            && !token.ends_with('.')
+            && let Some((start, end, consumed)) = parse_line_range(&chars[index + 1..])
+        {
+            references.push(FileRef {
+                path: token.clone(),
+                start,
+                end,
+            });
+            token.clear();
+            index += 1 + consumed;
+            continue;
+        }
+        token.clear();
+        index += 1;
+    }
+    references
+}
+
+/// The RELEVANT FILES block under a completed answer: dim ruled box listing
+/// every distinct `path:range` the answer cites. Empty when none do.
+pub(super) fn relevant_files_lines(answer: &str) -> Vec<Line<'static>> {
+    let mut seen = Vec::new();
+    for reference in file_refs(answer) {
+        if !seen.contains(&reference) {
+            seen.push(reference);
+        }
+    }
+    if seen.is_empty() {
+        return Vec::new();
+    }
+    let rule = glyphs::glyph(Glyph::Horizontal, glyph_set());
+    let mut lines = vec![Line::from(Span::styled(
+        format!("{} RELEVANT FILES ", rule.repeat(2)),
+        fg(theme::DIM),
+    ))];
+    for reference in &seen {
+        let range = match reference.end {
+            Some(end) => format!(":{}-{end}", reference.start),
+            None => format!(":{}", reference.start),
+        };
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                reference.path.clone(),
+                fg(theme::BLUE).add_modifier(Modifier::UNDERLINED),
+            ),
+            Span::styled(range, fg(theme::DIM)),
+        ]));
+    }
+    lines.push(Line::from(Span::styled(rule.repeat(28), fg(theme::DIM))));
+    lines
 }
 
 /// Truncates to a character budget with an ellipsis marker.

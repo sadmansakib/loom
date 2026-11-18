@@ -197,10 +197,16 @@ pub fn draw_live_scrolled(
     let area = frame.area();
     let compact = area.width < 90;
     let wide = area.width >= 120;
+    let terminal = matches!(
+        reducer.task.status,
+        Some(TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled)
+    );
     let prompt_label = if approval.is_some() {
         "Task paused. Answer the prompt above, or type to queue a follow-up."
     } else if reducer.task.status == Some(TaskStatus::Running) {
         "Task running. Type to queue a follow-up."
+    } else if terminal {
+        "Next task in this session…"
     } else {
         "Describe a task…"
     };
@@ -335,14 +341,35 @@ pub fn draw_live_scrolled(
         ),
     ];
     let show_queue = reducer.task.status == Some(TaskStatus::Running);
-    if show_queue {
-        // Right-align the queue count on the composer's first line.
-        let queued = format!("queued {queue_count}");
+    // Terminal states replace the queue count with a history note: the
+    // session keeps everything committed, the run is what ended.
+    let history_note = if terminal {
+        let turns = reducer.committed_turns();
+        match reducer.task.status {
+            Some(TaskStatus::Completed) => Some(format!("history: {turns} turns")),
+            Some(TaskStatus::Cancelled) => {
+                Some(format!("session keeps {turns} turns of history"))
+            }
+            Some(TaskStatus::Failed) => reducer.failure.as_ref().map(|failure| {
+                format!("session intact at turn {}", failure.intact_turn)
+            }),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let composer_note = if show_queue {
+        Some(format!("queued {queue_count}"))
+    } else {
+        history_note
+    };
+    if let Some(note) = composer_note {
+        // Right-align the note on the composer's first line.
         let first_line = prompt_display.lines().next().unwrap_or("").chars().count();
         let inner = usize::from(composer.width.saturating_sub(2));
-        let pad = inner.saturating_sub(first_line + 2 + queued.chars().count());
+        let pad = inner.saturating_sub(first_line + 2 + note.chars().count());
         prompt_spans.push(Span::raw(" ".repeat(pad)));
-        prompt_spans.push(Span::styled(queued, fg(theme::DIM)));
+        prompt_spans.push(Span::styled(note, fg(theme::DIM)));
     }
     frame.render_widget(
         Paragraph::new(Line::from(prompt_spans))
@@ -375,45 +402,6 @@ pub fn draw_live_scrolled(
             footer[0],
         );
     }
-    let footer_hint = if scene.is_some() {
-        key_hint_line(&[
-            ("Enter", "start task"),
-            ("Tab", "@file"),
-            ("F2", "models"),
-            ("F1", "help"),
-        ])
-    } else if compact {
-        // Narrow keeps one hint only; the counters share the status row.
-        key_hint_line(&[("/help", "help")])
-    } else if reducer.is_retrying() {
-        key_hint_line(&[
-            ("Esc", "cancel"),
-            ("/retry", "retry now"),
-            ("^O", "expand"),
-            ("/help", "help"),
-        ])
-    } else if reducer.failure.is_some() {
-        key_hint_line(&[("/retry", "retry"), ("^O", "expand"), ("/help", "help")])
-    } else if reducer.task.status == Some(TaskStatus::Running) {
-        let mut hints = vec![
-            ("Esc", "cancel"),
-            ("^O", "expand"),
-            ("/reasoning", "reasoning"),
-            ("/sidebar", "sidebar"),
-        ];
-        if thread_scroll_back > 0 || reducer.selected.is_some() {
-            hints.push(("^End", "latest"));
-        }
-        hints.push(("/help", "help"));
-        key_hint_line(&hints)
-    } else {
-        key_hint_line(&[
-            ("Enter", "send"),
-            ("/", "commands"),
-            ("/help", "help"),
-            ("/new", "new session"),
-        ])
-    };
     let footer_area = gutter(footer[2]);
     let (counters, counter_color) = if scene.is_some() {
         (String::new(), theme::DIM)
@@ -437,6 +425,59 @@ pub fn draw_live_scrolled(
             ),
             None => ("events unavailable".to_owned(), theme::DIM),
         }
+    };
+    let footer_hint = if scene.is_some() {
+        key_hint_line(&[
+            ("Enter", "start task"),
+            ("Tab", "@file"),
+            ("F2", "models"),
+            ("F1", "help"),
+        ])
+    } else if compact {
+        // Narrow keeps one hint only; the counters share the status row.
+        key_hint_line(&[("/help", "help")])
+    } else if reducer.is_retrying() {
+        key_hint_line(&[
+            ("Esc", "cancel"),
+            ("/retry", "retry now"),
+            ("^O", "expand"),
+            ("/help", "help"),
+        ])
+    } else if terminal {
+        // Shared terminal footer: the composer owns the keyboard again, so
+        // every action is a command; /copy appears only when an answer exists.
+        // The hint set is long, so trailing hints drop off before the right
+        // counters instead of clipping mid-keycap.
+        let mut hints = vec![("Enter", "send"), ("Up", "edit last task")];
+        if reducer.final_answer().is_some() {
+            hints.push(("/copy", "copy answer"));
+        }
+        hints.push(("/export", "export run record"));
+        hints.push(("/new", "new session"));
+        hints.push(("/help", "help"));
+        let budget = usize::from(footer_area.width)
+            .saturating_sub(counters.chars().count())
+            .saturating_sub(1);
+        key_hint_line(&fit_hints(&hints, budget))
+    } else if reducer.task.status == Some(TaskStatus::Running) {
+        let mut hints = vec![
+            ("Esc", "cancel"),
+            ("^O", "expand"),
+            ("/reasoning", "reasoning"),
+            ("/sidebar", "sidebar"),
+        ];
+        if thread_scroll_back > 0 || reducer.selected.is_some() {
+            hints.push(("^End", "latest"));
+        }
+        hints.push(("/help", "help"));
+        key_hint_line(&hints)
+    } else {
+        key_hint_line(&[
+            ("Enter", "send"),
+            ("/", "commands"),
+            ("/help", "help"),
+            ("/new", "new session"),
+        ])
     };
     let counter_width = u16::try_from(counters.chars().count()).unwrap_or(u16::MAX);
     let footer_columns = Layout::default()
@@ -1454,9 +1495,9 @@ fn header_state(
     }
     match reducer.task.status {
         Some(TaskStatus::Running) => (glyphs::glyph(Glyph::Spinner, set), "running", theme::AMBER),
-        Some(TaskStatus::Completed) => (glyphs::glyph(Glyph::Check, set), "done", theme::SAGE),
+        Some(TaskStatus::Completed) => (glyphs::glyph(Glyph::Check, set), "completed", theme::SAGE),
         Some(TaskStatus::Failed) => (glyphs::glyph(Glyph::Cross, set), "failed", theme::CORAL),
-        Some(TaskStatus::Cancelled) => (glyphs::glyph(Glyph::Cancel, set), "cancelled", theme::DIM),
+        Some(TaskStatus::Cancelled) => (glyphs::glyph(Glyph::Cancel, set), "cancelled", theme::AMBER),
         // Idle is quiet: the word carries the meaning, no glyph needed.
         _ => ("", "idle", theme::DIM),
     }
@@ -1588,6 +1629,24 @@ fn key_hint_line(pairs: &[(&str, &str)]) -> Line<'static> {
         spans.push(Span::styled(format!(" {label}"), fg(theme::DIM)));
     }
     Line::from(spans)
+}
+
+/// Drops trailing hints until the line fits `budget` cells; the first hint
+/// (send) always survives.
+fn fit_hints<'a>(hints: &[(&'a str, &'a str)], budget: usize) -> Vec<(&'a str, &'a str)> {
+    let mut fitted = hints.to_vec();
+    while fitted.len() > 1 && hint_line_width(&fitted) > budget {
+        fitted.pop();
+    }
+    fitted
+}
+
+fn hint_line_width(hints: &[(&str, &str)]) -> usize {
+    hints
+        .iter()
+        .map(|(key, label)| key.chars().count() + label.chars().count() + 3)
+        .sum::<usize>()
+        + 3 * hints.len().saturating_sub(1)
 }
 
 fn heading(text: &str) -> Line<'static> {
