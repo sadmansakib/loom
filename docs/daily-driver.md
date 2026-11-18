@@ -44,7 +44,7 @@ Per task: completed/stalled, terminal reason, model requests, turns,
 whether tests were consulted (schema-11 `tool_completed` content heads),
 loop-nudge count (schema-11 `loop_nudge` events), final `cargo test`
 outcome, diff size. Recorded in the run log below, verbatim, wins and
-losses alike.
+losses alike. The saved artifacts are event schema 11; head emits 23.
 
 ### Honesty rules
 
@@ -53,6 +53,14 @@ protocol edits mid-probe, every recorded number traceable to a saved
 `--json` run artifact.
 
 ## Run log
+
+Every row below was measured on the 2026-10-23/24 build and is a historical
+baseline, not a head measurement. Since then the harness changed: prompt v5,
+skills on by default (no `--no-skills` switch, so a re-run compiles a
+different facts block and menu), a write-approval hook, the completion-gate
+loop and loop-breaker nudges, `replace_all`, and a third MCP meta-tool
+(`mcp_unload_tools`). Re-run the protocol before using these numbers as
+current evidence; do not edit the recorded results.
 
 ## MCP deferral probe (slice D3)
 
@@ -77,7 +85,9 @@ tool-token cost, no search deadlocks.
 
 Result 2026-10-23: **bar met — 12.4×**. Eager 22,776 tokens of tool
 schemas in every request; deferred 1,832 (menu 932 + two meta-tools ~300 +
-`get_issue` schema 600 loaded once). Both arms completed with 2/2 tests
+`get_issue` schema 600 loaded once). At probe time the deferred surface had
+two meta-tools; head adds `mcp_unload_tools`, so the 1,832 figure is not a
+head measurement. Both arms completed with 2/2 tests
 and the issue consulted exactly once (`mcp_gh_get_issue`). Deferred took
 14 turns (search → load → call, one load, no deadlocks) vs eager's 15 —
 deferral added no turns in this run. Total input tokens across the run:
