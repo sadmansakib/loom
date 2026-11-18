@@ -6,7 +6,7 @@
 
 > **Early release.** The headless agent core is usable today: the `loom`
 > binary runs tasks end to end against real providers, bare `loom` opens
-> a live terminal UI (workflow parity is still in progress), and
+> a live terminal UI (workflow parity shipped 2026-11-18), and
 > `loom-core` exposes the embedding facade. `ask` policy verdicts fail
 > closed in the CLI, but ACP clients (e.g. Zed) answer them over
 > `session/request_permission` via `loom-acp`. APIs version by iteration,
@@ -16,20 +16,31 @@ Loom is a headless, provider-agnostic **coding-agent core** written in Rust.
 The deterministic loop is the controller; the model is only the reasoning
 component.
 
-Design goal: **maximum successful work per model invocation with minimum
-context and turns.**
+Design intent: **more successful work per model invocation, with less
+context and fewer turns.** The loop is built around that premise; it is a
+thesis about how work should be scheduled, not a result the current head
+has demonstrated.
 
-Measured: **90/100 resolved** on a frozen 100-instance SWE-bench Verified
-subset (first 20 dataset rows of astropy/django/scikit-learn/sphinx/sympy;
-official testbeds + official scorer, `deepseek-flash`, prompt v3, N=1).
+Historical baseline: **90/100 resolved** on a frozen 100-instance
+SWE-bench Verified subset (first 20 dataset rows of
+astropy/django/scikit-learn/sphinx/sympy; official testbeds + official
+scorer, `deepseek-flash`, prompt v3, N=1).
 Not comparable to full-500 published numbers — smaller, five-repo mix;
 see docs/eval.md. Two caveats the badge cannot carry: the sweep spanned
 two engine builds (recorded in CHANGELOG when discovered — the
 one-headline-one-binary rule and its build-digest enforcement postdate
 it), and the sweep JSON/predictions that would reproduce it were never
-published, so treat 90/100 as a historical baseline of that build and
-prompt, not a claim about head. The prompt has since moved to v5;
-re-measuring head requires a fresh sweep.
+published. Treat 90/100 as a baseline for that build and prompt only:
+the prompt has since moved to v5, and re-measuring head requires a fresh
+sweep.
+
+What the numbers support: mechanism-level evidence — MCP deferral cut
+upfront tool tokens 12.4×, an elected `lsp_rename` cut input tokens 48% on
+the rename probe, and the daily-driver fix/implement/refactor set passed
+3/3 on a free model. What they do not support: no paired
+full-harness-vs-bare-loop sweep has run on a competent model since prompt
+v5, so the premise above remains open. Roadmap item 1 carries that gate;
+`docs/daily-driver.md` records the probes.
 
 ## Principles
 
