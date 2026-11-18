@@ -590,6 +590,8 @@ pub struct Reducer {
     pub selected: Option<Selection>,
     /// Tool call whose result excerpt is expanded.
     pub expanded_result: Option<String>,
+    /// Cancelled-call groups expanded past their collapsed `⠇ N more` line.
+    pub expanded_groups: BTreeSet<ToolGroup>,
 }
 
 /// Independently controlled optional details in the execution timeline.
@@ -613,6 +615,59 @@ pub enum Selection {
         /// Correlation id of the call.
         call_id: String,
     },
+    /// One of a cancelled turn's three call groups.
+    ToolGroup(ToolGroup),
+}
+
+/// The three exhaustive groups a cancelled task's calls fall into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ToolGroup {
+    /// Finished with a real result (ok or error) that the transcript keeps.
+    Completed,
+    /// Started but interrupted by the cancellation.
+    Interrupted,
+    /// Never started.
+    NotRun,
+}
+
+impl ToolGroup {
+    /// Lowercase word shown beside the group glyph.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            ToolGroup::Completed => "completed",
+            ToolGroup::Interrupted => "interrupted",
+            ToolGroup::NotRun => "not run",
+        }
+    }
+}
+
+/// Counts of terminal tool-call outcomes. Every observed call lands in
+/// exactly one group; `total()` must equal the call count of the trace.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ToolPartition {
+    /// Finished ok; real results kept.
+    pub completed_ok: usize,
+    /// Finished with an error result; still a real result the model sees.
+    pub completed_failed: usize,
+    /// Started but never finished (`Cancelled { started: true }`).
+    pub interrupted: usize,
+    /// Never started (`Cancelled { started: false }`).
+    pub not_run: usize,
+}
+
+impl ToolPartition {
+    /// Calls that finished with a result, ok or error.
+    #[must_use]
+    pub fn completed(&self) -> usize {
+        self.completed_ok + self.completed_failed
+    }
+
+    /// Every observed call.
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.completed() + self.interrupted + self.not_run
+    }
 }
 
 impl Reducer {
@@ -1077,20 +1132,123 @@ impl Reducer {
     pub fn selected_call_id(&self) -> Option<&str> {
         match &self.selected {
             Some(Selection::ToolCall { call_id, .. }) => Some(call_id),
-            Some(Selection::Turn(_)) | None => None,
+            Some(Selection::Turn(_)) | Some(Selection::ToolGroup(_)) | None => None,
         }
     }
 
-    /// Expands or collapses the selected call's result excerpt.
+    /// Expands or collapses the selected row: a call's result excerpt, a
+    /// cancelled group's hidden rows, or the settled-turn detail view.
     pub fn toggle_selected_result(&mut self) {
-        let Some(call_id) = self.selected_call_id().map(str::to_owned) else {
-            return;
-        };
-        if self.expanded_result.as_deref() == Some(call_id.as_str()) {
-            self.expanded_result = None;
-        } else {
-            self.expanded_result = Some(call_id);
+        match self.selected.clone() {
+            Some(Selection::ToolCall { call_id, .. }) => {
+                if self.expanded_result.as_deref() == Some(call_id.as_str()) {
+                    self.expanded_result = None;
+                } else {
+                    self.expanded_result = Some(call_id);
+                }
+            }
+            Some(Selection::ToolGroup(group)) => {
+                if !self.expanded_groups.insert(group) {
+                    self.expanded_groups.remove(&group);
+                }
+            }
+            Some(Selection::Turn(_)) | None => {
+                // Live, ^O on a non-call row stays a no-op; terminal states
+                // use it to expand the collapsed settled-turn view.
+                if matches!(
+                    self.task.status,
+                    Some(TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled)
+                ) {
+                    self.toggle_details();
+                }
+            }
         }
+    }
+
+    /// Terminal tool-call outcome counts derived from settled statuses.
+    #[must_use]
+    pub fn tool_partition(&self) -> ToolPartition {
+        let mut partition = ToolPartition::default();
+        for tool in self.tools.values() {
+            match tool.status {
+                Some(ToolStatus::Success) => partition.completed_ok += 1,
+                Some(ToolStatus::Error(_)) => partition.completed_failed += 1,
+                Some(ToolStatus::Cancelled { started: true }) => partition.interrupted += 1,
+                // ToolStatus is non_exhaustive; unknown settled statuses had
+                // no result, so they count as not run.
+                Some(ToolStatus::Cancelled { started: false }) | None | Some(_) => {
+                    partition.not_run += 1;
+                }
+            }
+        }
+        partition
+    }
+
+    /// Error kinds of completed-but-failed calls as `(kind, count)` pairs,
+    /// alphabetized; "other failures" is folded in by the caller when the
+    /// task only distinguishes one known kind.
+    #[must_use]
+    pub fn failed_tool_kinds(&self) -> Vec<(String, usize)> {
+        let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+        for tool in self.tools.values() {
+            if let Some(ToolStatus::Error(failure)) = &tool.status {
+                *kinds.entry(format!("{failure:?}")).or_default() += 1;
+            }
+        }
+        kinds.into_iter().collect()
+    }
+
+    /// Estimated tokens burned by attempts discarded before a retry.
+    #[must_use]
+    pub fn discarded_attempt_tokens(&self) -> u64 {
+        self.retries
+            .iter()
+            .map(|record| {
+                record.discarded_reasoning_tokens.saturating_add(record.discarded_text_tokens)
+            })
+            .sum()
+    }
+
+    /// The last committed assistant prose, or the streaming provisional text.
+    #[must_use]
+    #[allow(clippy::wildcard_enum_match_arm)] // Item is non_exhaustive: only assistant prose is an answer
+    pub fn final_answer(&self) -> Option<String> {
+        self.committed_transcript
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                TranscriptItem::Assistant(message) if !message.content.trim().is_empty() => {
+                    Some(message.content.clone())
+                }
+                _ => None,
+            })
+            .or_else(|| {
+                (!self.provisional.text.is_empty()).then(|| self.provisional.text.clone())
+            })
+    }
+
+    /// Committed assistant turns usable as history depth.
+    #[must_use]
+    pub fn committed_turns(&self) -> u64 {
+        u64::try_from(self.assistant_turns.len()).unwrap_or(u64::MAX)
+    }
+
+    /// Tasks per committed turn for a finished run; `None` before any turn.
+    #[must_use]
+    pub fn tasks_per_turn(&self) -> Option<f64> {
+        let turns = self.committed_turns();
+        (turns > 0).then(|| 1.0 / f64::from(u32::try_from(turns).unwrap_or(u32::MAX)))
+    }
+
+    /// Tasks per million tokens (input + output) for a finished run.
+    #[must_use]
+    pub fn tasks_per_million_tokens(&self) -> Option<f64> {
+        let turns = self.committed_turns();
+        let tokens = self
+            .usage
+            .input_tokens
+            .saturating_add(self.usage.output_tokens);
+        (turns > 0 && tokens > 0).then(|| 1_000_000.0 / tokens as f64)
     }
 
     /// Retains the engine's authoritative successful run record.

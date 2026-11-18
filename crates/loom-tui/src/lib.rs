@@ -1241,13 +1241,20 @@ async fn run_interactive(
                     true
                 }
                 Some(tools_screen::ToolsAction::Retry) => {
-                    let live = active
-                        .as_ref()
-                        .map_or(&[][..], |(engine, _)| engine.mcp_servers());
-                    tools = Some(
-                        tools_screen::ToolsScreen::load(&config.workspace, live)
-                            .with_calls(&event_log),
-                    );
+                    let mut screen = tools_screen::ToolsScreen::load(
+                        &config.workspace,
+                        active
+                            .as_ref()
+                            .map_or(&[][..], |(engine, _)| engine.mcp_servers()),
+                    )
+                    .with_calls(&event_log);
+                    if let Some((engine, _)) = active.as_ref() {
+                        screen = screen.with_mcp_surface(
+                            engine.mcp_deferred_count(),
+                            engine.mcp_loaded_tools(),
+                        );
+                    }
+                    tools = Some(screen);
                     notice = Some("MCP servers attach when a session opens".into());
                     true
                 }
@@ -1604,16 +1611,20 @@ async fn run_interactive(
                                         );
                                     }
                                     palette::Action::Tools => {
-                                        let live = active
-                                            .as_ref()
-                                            .map_or(&[][..], |(engine, _)| engine.mcp_servers());
-                                        tools = Some(
-                                            tools_screen::ToolsScreen::load(
-                                                &config.workspace,
-                                                live,
-                                            )
-                                            .with_calls(&event_log),
-                                        );
+                                        let mut screen = tools_screen::ToolsScreen::load(
+                                            &config.workspace,
+                                            active.as_ref().map_or(&[][..], |(engine, _)| {
+                                                engine.mcp_servers()
+                                            }),
+                                        )
+                                        .with_calls(&event_log);
+                                        if let Some((engine, _)) = active.as_ref() {
+                                            screen = screen.with_mcp_surface(
+                                                engine.mcp_deferred_count(),
+                                                engine.mcp_loaded_tools(),
+                                            );
+                                        }
+                                        tools = Some(screen);
                                     }
                                     palette::Action::Account => {
                                         let list =
@@ -1710,7 +1721,7 @@ async fn run_interactive(
                                     }
                                     palette::Action::Copy => {
                                         notice = Some(
-                                            match final_answer(&reducer)
+                                            match reducer.final_answer()
                                                 .filter(|answer| !answer.trim().is_empty())
                                             {
                                                 Some(answer) => {
@@ -1900,25 +1911,6 @@ fn discovered_models(
 
 /// Replays the buffered run events through a [`TraceWriter`] so `/export`
 /// produces the same NDJSON + manifest layout as `loom run --trace`.
-/// The last committed assistant prose, or the streaming provisional text.
-#[allow(clippy::wildcard_enum_match_arm)] // Item is non_exhaustive: only assistant prose is an answer
-fn final_answer(reducer: &Reducer) -> Option<String> {
-    reducer
-        .committed_transcript
-        .iter()
-        .rev()
-        .find_map(|item| match item {
-            loom_core::kernel::transcript::Item::Assistant(message)
-                if !message.content.trim().is_empty() =>
-            {
-                Some(message.content.clone())
-            }
-            _ => None,
-        })
-        .or_else(|| {
-            (!reducer.provisional.text.is_empty()).then(|| reducer.provisional.text.clone())
-        })
-}
 
 /// Standard base64 with padding; OSC 52 carries clipboard bytes as base64.
 fn base64(data: &[u8]) -> String {
