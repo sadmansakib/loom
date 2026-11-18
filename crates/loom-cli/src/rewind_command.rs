@@ -15,10 +15,11 @@
 //! 2 (`--restore-workspace --at IDX`) restores to any boundary from
 //! the pre-images tools captured as they wrote — git not required,
 //! dirty starts included. Anything neither can prove is refused with
-//! its reason (tier 0). Every restore writes a recovery snapshot
-//! first and never garbage-collects it (§5). `commands_run` effects
-//! are never silently absorbed: they surface and gate the restore
-//! behind `--accept-unrestorable`.
+//! its reason (tier 0). Every restore writes a recovery point first and
+//! never garbage-collects it (§5); `--recover` lists and applies those
+//! points, making the destructive flags reversible. `commands_run`
+//! effects are never silently absorbed: they surface and gate the
+//! restore behind `--accept-unrestorable`.
 //!
 //! Without `--at`, the command lists the boundaries where a fork is
 //! conversation-valid — before a user message or an assistant turn,
@@ -68,6 +69,13 @@ pub(crate) fn rewind(args: &RewindArgs) -> anyhow::Result<Option<SessionId>> {
         .start_checkpoint(&id)
         .context("reading the start checkpoint")?;
 
+    // Recovery is the inverse of the destructive flags, so it is its
+    // own early path (clap already rejects combining them).
+    if let Some(recovery) = args.recover.as_deref() {
+        recover(&id, recovery, checkpoint.as_ref())?;
+        return Ok(None);
+    }
+
     // A boundary restore needs a boundary: catch the flag before the
     // listing path below returns, so --restore-workspace is never
     // accepted and silently ignored.
@@ -105,9 +113,54 @@ pub(crate) fn rewind(args: &RewindArgs) -> anyhow::Result<Option<SessionId>> {
         "forked {new_id} from {id}: kept [0, {at}), dropped {} item(s)",
         tip - at
     );
-    apply_workspace_restore(&restore, at, &store)?;
+    apply_workspace_restore(&restore, at, &id, &store)?;
     println!("resume with: loom run --session {new_id} TASK");
     Ok(Some(new_id))
+}
+
+/// `--recover`: list the workspace's recovery points, or put one back.
+fn recover(
+    id: &SessionId,
+    recovery: &str,
+    checkpoint: Option<&StartCheckpoint>,
+) -> anyhow::Result<()> {
+    let checkpoint = checkpoint.with_context(|| {
+        format!(
+            "--recover refused: session {id} has no start checkpoint, so \
+             the workspace it ran in is unknown"
+        )
+    })?;
+    let workspace = &checkpoint.workspace;
+    if recovery.is_empty() {
+        let points = crate::workspace::list_recoveries(workspace)?;
+        if points.is_empty() {
+            println!("no recovery points for {}", workspace.display());
+            return Ok(());
+        }
+        println!(
+            "recovery points for {} (newest first):",
+            workspace.display()
+        );
+        for point in &points {
+            println!(
+                "  {:<16} {}  {}",
+                point.id,
+                point.when,
+                point.commit.get(..8).unwrap_or(&point.commit)
+            );
+        }
+        println!("restore one with: loom rewind {id} --recover ID");
+        return Ok(());
+    }
+    let plan = crate::workspace::plan_recovery(workspace, recovery)?;
+    let saved = crate::workspace::apply_recovery(&plan)?;
+    println!(
+        "recovered {} to {} (previous state saved as {})",
+        plan.workspace.display(),
+        plan.point.id,
+        saved.id
+    );
+    Ok(())
 }
 
 /// Read-only pre-flight for `--restore-workspace`: resolves which tier
@@ -170,17 +223,20 @@ fn plan_workspace_restore(
 fn apply_workspace_restore(
     restore: &Restore,
     at: u32,
+    session: &SessionId,
     store: &loom_core::store::SqliteStore,
 ) -> anyhow::Result<()> {
     match restore {
         Restore::None => {}
         Restore::Start(plan) => {
-            let patch = crate::workspace::apply_restore(plan)?;
+            let saved = crate::workspace::apply_restore(plan)?;
             println!(
-                "restored workspace {} to start {} (recovery snapshot: {})",
+                "restored workspace {} to start {} (previous state saved as {}; \
+                 recover with: loom rewind {session} --recover {})",
                 plan.workspace.display(),
                 plan.head.get(..8).unwrap_or(&plan.head),
-                patch.display()
+                saved.id,
+                saved.id
             );
         }
         Restore::Boundary(plan) => {

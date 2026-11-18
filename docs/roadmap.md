@@ -2286,6 +2286,13 @@ Two small gaps surfaced and are recorded here so they are not lost
    boundary/restore derivation lives in `loom_kernel::rewind` and
    `loom_kernel::workspace`/`loom_engine::workspace`, so the surfaces
    cannot drift.
+   Recovery became a verb the same day: tier-1 restores snapshot the
+   whole tree (binaries, modes, symlinks) into a commit on
+   `refs/loom/recovery/<id>` through a detached index, never staging
+   through the user's index, and `/rewind --recover [ID]` /
+   `loom rewind SESSION --recover [ID]` list and apply those points —
+   each recovery saves the state it replaces first. HEAD is left
+   alone, so a recovered tree appears as uncommitted changes.
    Rollout step 2 shipped 2026-11-06: `StartCheckpoint` recorded by
    `loom run` at session start (schema v4 `start_checkpoints` table;
    clean checkout stores the HEAD, dirty/non-git stores the refusal

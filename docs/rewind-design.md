@@ -120,8 +120,15 @@ Before any restore touches the workspace, write a recovery snapshot
 best-effort: the restore either has proof for every affected path or
 it does not run.
 
-- Tier 1 (git reset): `git add -A && git diff --cached` into
-  `<workspace>/.loom/rewind/<timestamp>.patch`.
+- Tier 1 (git reset): `git add -A` through a detached temporary
+  index (`GIT_INDEX_FILE`), then `write-tree` + `commit-tree` into a
+  commit on `<workspace>`'s private `refs/loom/recovery/<id>` ref. A
+  tree, not a patch, so binaries, modes, and symlinks are exact; the
+  user's index is never staged through and a failed capture changes
+  nothing. `loom rewind <SESSION> --recover [ID]` (and the TUI's
+  `/rewind --recover [ID]`) lists the points and puts one back,
+  capturing the pre-recovery state first. Recovery leaves HEAD alone,
+  so the restored content appears as uncommitted changes.
 - Tier 2 (per-path): copy every affected file into
   `<workspace>/.loom/rewind/<timestamp>.files/` with a
   `manifest.json` naming what existed — git is not required, so the
@@ -141,13 +148,18 @@ it does not run.
   `--accept-unrestorable` proceeds past the `commands_run` gate.
   Default is conversation-only, so the common "retry from turn N"
   never touches the tree.
+- `--recover [ID]` — the inverse verb: lists the workspace's recovery
+  points (bare flag) or restores one. Not combinable with the
+  destructive flags; a recovery saves the current state first, so it
+  is itself undoable.
 - Item 22 frontends call the same `fork` + restore helpers through the
   facade; `AwaitingInput` marks the idle points where a rewind needs no
   lease guard.
 - The TUI (`loom tui`) exposes the same surface in place: `/rewind`
   lists boundaries, `/rewind IDX [--restore|--to-start]` forks and
-  optionally carries the tree, and the TUI records the same start
-  checkpoint at first task start.
+  optionally carries the tree, `/rewind --recover [ID]` lists or
+  restores saved state, and the TUI records the same start checkpoint
+  at first task start.
 
 ## Invariants
 
@@ -169,7 +181,8 @@ it does not run.
   refusal; `SqliteStore` and `MemorySessionStore` agree.
 - CLI tests: picker rows from a seeded transcript, `--at` fork end to
   end (`loom sessions` shows the marker), tier-0 refusal text,
-  recovery snapshot written before a tier-1 restore.
+  recovery point written before a tier-1 restore, and `--recover`
+  round trip (the discarded tree returns without moving HEAD).
 - Tier 2 (shipped): pre-image capture round trip (kernel serde
   back-compat, tools capture with/without store), first-touch-wins
   restore, delete-on-absent, `commands_run` gating, GC keeps

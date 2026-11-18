@@ -2003,7 +2003,10 @@ async fn resume_session(
 #[derive(Debug)]
 enum Restored {
     /// The tree was reset to the session-start commit.
-    Start { head: String, patch: PathBuf },
+    Start {
+        head: String,
+        saved: loom_core::engine::workspace::RecoveryPoint,
+    },
     /// Recorded pre-images were written back at the boundary.
     Boundary {
         rewritten: usize,
@@ -2015,10 +2018,10 @@ enum Restored {
 impl Restored {
     fn note(&self) -> String {
         match self {
-            Restored::Start { head, patch } => format!(
-                " · reset workspace to start {} (recovery patch: {})",
+            Restored::Start { head, saved } => format!(
+                " · reset workspace to start {} (previous state: /rewind --recover {})",
                 head.get(..8).unwrap_or(head),
-                patch.display()
+                saved.id
             ),
             Restored::Boundary {
                 rewritten,
@@ -2108,10 +2111,10 @@ fn fork_session(
     let restored = match plan {
         None => None,
         Some(TreePlan::Start(plan)) => {
-            let patch = loom_core::engine::workspace::apply_restore(&plan)?;
+            let saved = loom_core::engine::workspace::apply_restore(&plan)?;
             Some(Restored::Start {
                 head: plan.head,
-                patch,
+                saved,
             })
         }
         Some(TreePlan::Boundary(plan)) => {
@@ -2136,8 +2139,10 @@ fn fork_session(
 /// tree to that boundary from recorded pre-images (`--accept-unrestorable`
 /// lets it proceed past commands, which no pre-image can undo);
 /// `--to-start` instead resets the whole tree to the session-start commit,
-/// which also undoes unrecorded changes (clean starts only). The original
-/// session is never touched — rewind is a copy (`docs/rewind-design.md`).
+/// which also undoes unrecorded changes (clean starts only).
+/// `--recover [ID]` lists the state saved before every restore, or puts
+/// one back — the inverse of both tree flags. The original session is
+/// never touched — rewind is a copy (`docs/rewind-design.md`).
 async fn rewind_action(
     text: &str,
     config: &EngineConfig,
@@ -2158,6 +2163,16 @@ async fn rewind_action(
             format!("{} boundaries · /rewind IDX forks", rows.len()),
         );
     };
+    if arg == "--recover" {
+        let id = words.next().unwrap_or_default();
+        if let Some(extra) = words.next() {
+            return (
+                None,
+                format!("unexpected `{extra}` · use /rewind --recover [ID]"),
+            );
+        }
+        return recover_action(config, session, id);
+    }
     let flags: Vec<&str> = words.collect();
     if let Some(unknown) = flags
         .iter()
@@ -2165,7 +2180,10 @@ async fn rewind_action(
     {
         return (
             None,
-            format!("`{unknown}` is not a rewind flag · use --restore or --to-start"),
+            format!(
+                "`{unknown}` is not a rewind flag · use --restore or --to-start \
+                 (recovery is /rewind --recover [ID])"
+            ),
         );
     }
     let restore = if flags.contains(&"--to-start") {
@@ -2213,6 +2231,48 @@ async fn rewind_action(
             )
         }
         Err(error) => (None, format!("rewind failed: {error}")),
+    }
+}
+
+/// `/rewind --recover [ID]`: list the session workspace's recovery
+/// points, or put one back. Uses the checkpoint workspace when there is
+/// one (the tree the restores touched), else the TUI's own workspace.
+fn recover_action(
+    config: &EngineConfig,
+    session: &Session,
+    id: &str,
+) -> (Option<scene_views::InfoPanel>, String) {
+    let workspace = loom_core::store::SqliteStore::open(&config.db_path)
+        .ok()
+        .and_then(|store| store.start_checkpoint(&session.id).ok().flatten())
+        .map_or_else(
+            || config.workspace.clone(),
+            |checkpoint| checkpoint.workspace,
+        );
+    if id.is_empty() {
+        return match loom_core::engine::workspace::list_recoveries(&workspace) {
+            Ok(points) => {
+                let count = points.len();
+                (
+                    Some(scene_views::recovery_panel(&points)),
+                    format!("{count} recovery points · /rewind --recover ID restores one"),
+                )
+            }
+            Err(error) => (None, format!("recovery list failed: {error}")),
+        };
+    }
+    let outcome = loom_core::engine::workspace::plan_recovery(&workspace, id).and_then(|plan| {
+        loom_core::engine::workspace::apply_recovery(&plan).map(|saved| (plan, saved))
+    });
+    match outcome {
+        Ok((plan, saved)) => (
+            None,
+            format!(
+                "recovered {} · previous state saved as {}",
+                plan.point.id, saved.id
+            ),
+        ),
+        Err(error) => (None, format!("recovery failed: {error}")),
     }
 }
 

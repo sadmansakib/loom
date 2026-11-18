@@ -610,6 +610,19 @@ fn rewind_parses_session_and_boundary() {
         panic!("expected rewind");
     };
     assert_eq!(args.at, Some(3));
+
+    // `--recover` takes an optional id: bare lists, valued restores.
+    let cli = parse(&["loom", "rewind", "abc", "--recover"]);
+    let Command::Rewind(args) = cli.command.expect("command") else {
+        panic!("expected rewind");
+    };
+    assert_eq!(args.recover.as_deref(), Some(""));
+
+    let cli = parse(&["loom", "rewind", "abc", "--recover", "1731000000000"]);
+    let Command::Rewind(args) = cli.command.expect("command") else {
+        panic!("expected rewind");
+    };
+    assert_eq!(args.recover.as_deref(), Some("1731000000000"));
 }
 
 #[test]

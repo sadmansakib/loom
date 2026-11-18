@@ -524,6 +524,7 @@ fn chat_rewind(
         restore_workspace: restore,
         to_start: false,
         accept_unrestorable: false,
+        recover: None,
     })
 }
 

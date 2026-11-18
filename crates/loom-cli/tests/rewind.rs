@@ -341,32 +341,24 @@ fn rewind_restores_the_workspace_to_the_start_checkpoint() {
         "restore summary missing: {stdout}"
     );
 
-    // The tree is exactly the base commit; the stray is gone; the
-    // recovery snapshot kept what was discarded (§5: kept, not
-    // garbage-collected) and survived `git clean` itself.
+    // The tree is exactly the base commit; the stray is gone. The
+    // recovery point kept what was discarded (§5: kept, not
+    // garbage-collected) as a commit on a private ref — a text patch
+    // could not have held binaries.
     assert_eq!(
         std::fs::read_to_string(repo.path().join("base.txt")).unwrap(),
         "base\n"
     );
     assert!(!repo.path().join("stray.txt").exists());
-    let rewind_dir = repo.path().join(".loom").join("rewind");
-    let patches: Vec<_> = std::fs::read_dir(&rewind_dir)
-        .unwrap()
-        .filter(|entry| {
-            entry
-                .as_ref()
-                .unwrap()
-                .path()
-                .extension()
-                .is_some_and(|e| e == "patch")
-        })
-        .collect();
-    assert_eq!(patches.len(), 1, "one recovery snapshot");
-    let patch = std::fs::read_to_string(patches[0].as_ref().unwrap().path()).unwrap();
-    assert!(
-        patch.contains("diverged") && patch.contains("untracked"),
-        "snapshot must hold the discarded content: {patch}"
-    );
+    let refs = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo.path())
+        .args(["for-each-ref", "--format=%(refname)", "refs/loom/recovery/"])
+        .output()
+        .unwrap();
+    assert!(refs.status.success(), "for-each-ref failed");
+    let refs = String::from_utf8_lossy(&refs.stdout);
+    assert_eq!(refs.lines().count(), 1, "one recovery point: {refs}");
 
     // The fork carries the lineage's restore point, and the source is
     // intact with its own checkpoint unchanged.
@@ -382,6 +374,44 @@ fn rewind_restores_the_workspace_to_the_start_checkpoint() {
         Some(checkpoint.clone())
     );
     assert_eq!(store.start_checkpoint(&id).unwrap(), Some(checkpoint));
+
+    // `--recover` is the inverse verb: list the saved point, then put
+    // it back (as uncommitted state — HEAD does not move).
+    let (ok, listed, stderr) = loom(&db, &["rewind", &id.to_string(), "--recover"]);
+    assert!(ok, "recovery listing failed: {stderr}");
+    assert!(
+        listed.contains("recovery points for"),
+        "listing missing header: {listed}"
+    );
+    assert!(
+        listed.contains(&format!("loom rewind {id} --recover ID")),
+        "listing should name the restore verb: {listed}"
+    );
+    let saved = listed
+        .lines()
+        .filter(|line| line.starts_with("  "))
+        .find_map(|line| line.split_whitespace().next())
+        .expect("recovery id in the listing")
+        .to_owned();
+
+    let (ok, recovered, stderr) = loom(&db, &["rewind", &id.to_string(), "--recover", &saved]);
+    assert!(ok, "recovery failed: {stderr}");
+    assert!(
+        recovered.contains("recovered ") && recovered.contains("previous state saved as"),
+        "recovery summary: {recovered}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("base.txt")).unwrap(),
+        "diverged\n"
+    );
+    assert!(repo.path().join("stray.txt").exists());
+    let current = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo.path())
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&current.stdout).trim(), head);
 }
 
 #[test]

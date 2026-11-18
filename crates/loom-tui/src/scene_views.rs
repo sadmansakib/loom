@@ -1100,6 +1100,10 @@ pub(crate) fn rewind_panel(rows: &[loom_core::kernel::rewind::RewindBoundary]) -
         "  IDX --to-start  resets to the session-start commit (clean start only)",
         fg(theme::DIM),
     )));
+    lines.push(Line::from(Span::styled(
+        "  --recover [ID]  puts back the state saved before a restore",
+        fg(theme::DIM),
+    )));
     let shown = rows.len().min(20);
     for row in &rows[..shown] {
         lines.push(Line::from(vec![
@@ -1125,6 +1129,40 @@ pub(crate) fn rewind_panel(rows: &[loom_core::kernel::rewind::RewindBoundary]) -
     }
     InfoPanel {
         title: "Rewind boundaries".into(),
+        lines,
+    }
+}
+
+/// The recovery points written before every restore, newest first.
+pub(crate) fn recovery_panel(points: &[loom_core::engine::workspace::RecoveryPoint]) -> InfoPanel {
+    let mut lines = vec![Line::from(Span::styled(
+        "a full tree snapshot taken before each restore · HEAD does not move",
+        fg(theme::DIM),
+    ))];
+    let shown = points.len().min(20);
+    for point in &points[..shown] {
+        lines.push(Line::from(vec![
+            Span::styled(format!("{:<16} ", point.id), fg(theme::AMBER)),
+            Span::styled(point.when.clone(), fg(theme::DIM)),
+        ]));
+    }
+    if points.len() > shown {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "… {} more · /rewind --recover ID restores one",
+                points.len() - shown
+            ),
+            fg(theme::DIM),
+        )));
+    }
+    if points.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "no recovery points yet · one is written before every restore",
+            fg(theme::DIM),
+        )));
+    }
+    InfoPanel {
+        title: "Recovery points".into(),
         lines,
     }
 }

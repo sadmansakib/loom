@@ -36,4 +36,17 @@ pub struct RewindArgs {
     /// still restore; the command effects do not.
     #[arg(long, requires = "restore_workspace")]
     pub accept_unrestorable: bool,
+
+    /// Do not fork: list the workspace's recovery points (the state
+    /// saved before every restore), or restore one by id. Recovery is
+    /// the inverse of `--restore-workspace`, so the destructive flags
+    /// cannot be combined with it.
+    #[arg(
+        long,
+        value_name = "ID",
+        num_args = 0..=1,
+        default_missing_value = "",
+        conflicts_with_all = ["at", "restore_workspace", "to_start", "accept_unrestorable"]
+    )]
+    pub recover: Option<String>,
 }
