@@ -550,7 +550,29 @@ pub fn draw_picker(frame: &mut Frame<'_>, picker: &PickerState) {
             .constraints([Constraint::Percentage(100)])
             .split(rows[1])
     };
-    let mut lines = vec![heading("AVAILABLE MODELS")];
+    let filtered = picker.filtered_indices();
+    // Window the list so the selection stays visible in short terminals;
+    // heading, search, and efforts lines are fixed panel overhead.
+    // shortcut: counts logical lines; wrapped rows can still overflow on very narrow terminals
+    let capacity = usize::from(columns[0].height.saturating_sub(2))
+        .saturating_sub(3)
+        .max(1);
+    let position = filtered
+        .iter()
+        .position(|index| *index == picker.selected)
+        .unwrap_or(0);
+    let total = filtered.len();
+    let start = if total > capacity {
+        position.saturating_sub(capacity - 1).min(total - capacity)
+    } else {
+        0
+    };
+    let heading_text = if total > capacity {
+        format!("AVAILABLE MODELS · {} of {total}", position + 1)
+    } else {
+        "AVAILABLE MODELS".to_owned()
+    };
+    let mut lines = vec![heading(&heading_text)];
     lines.push(Line::from(vec![
         Span::styled("SEARCH / ", fg(theme::DIM)),
         Span::styled(
@@ -565,7 +587,7 @@ pub fn draw_picker(frame: &mut Frame<'_>, picker: &PickerState) {
         ),
     ]));
     let filtered = picker.filtered_indices();
-    for index in filtered {
+    for index in filtered.iter().copied().skip(start).take(capacity) {
         let choice = &picker.choices[index];
         let selected = index == picker.selected;
         let capability = choice.capabilities.map_or_else(
@@ -654,13 +676,23 @@ pub fn draw_picker(frame: &mut Frame<'_>, picker: &PickerState) {
         );
         render_panel(frame, columns[1], "selected", detail);
     }
-    frame.render_widget(
-        Paragraph::new(
-            "↑/↓ choose · / search · Tab effort · Enter apply · Esc clear/back · r refresh",
-        )
-        .style(fg(theme::DIM)),
-        rows[2],
-    );
+    if let Some(notice) = picker.notice.as_deref() {
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("· ", fg(theme::AMBER)),
+                Span::styled(notice, fg(theme::IVORY)),
+            ])),
+            rows[2],
+        );
+    } else {
+        frame.render_widget(
+            Paragraph::new(
+                "↑/↓ choose · / search · Tab effort · Enter apply · Esc clear/back · r refresh",
+            )
+            .style(fg(theme::DIM)),
+            rows[2],
+        );
+    }
 }
 
 fn draw_empty_picker(frame: &mut Frame<'_>) {
@@ -1289,56 +1321,6 @@ fn render_panel(frame: &mut Frame<'_>, area: Rect, title: &str, lines: Vec<Line<
     );
 }
 
-#[allow(dead_code)]
-fn render_panel_scrolled(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    lines: Vec<Line<'_>>,
-    follow_tail: bool,
-) {
-    let inner_width = usize::from(area.width.saturating_sub(2).max(1));
-    let inner_height = usize::from(area.height.saturating_sub(2));
-    let visual_lines = lines
-        .iter()
-        .map(|line| {
-            let width = line
-                .spans
-                .iter()
-                .map(|span| span.content.chars().count())
-                .sum::<usize>();
-            width.max(1).div_ceil(inner_width)
-        })
-        .sum::<usize>();
-    let vertical_scroll = if follow_tail {
-        u16::try_from(
-            visual_lines
-                .saturating_sub(inner_height)
-                .min(usize::from(u16::MAX)),
-        )
-        .unwrap_or(u16::MAX)
-    } else {
-        0
-    };
-    frame.render_widget(
-        Paragraph::new(lines)
-            .block(
-                Block::default()
-                    .title(title)
-                    .borders(Borders::LEFT)
-                    .border_style(fg(if title == "task thread" {
-                        theme::THREAD
-                    } else {
-                        theme::BORDER
-                    })),
-            )
-            .style(Style::default().bg(theme::BG))
-            .scroll((vertical_scroll, 0))
-            .wrap(Wrap { trim: false }),
-        area,
-    );
-}
-
 fn draw_header(frame: &mut Frame<'_>, area: Rect, title: &str) {
     frame.render_widget(
         Paragraph::new(Line::from(vec![
@@ -1504,6 +1486,63 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(154, 40)).unwrap();
         terminal.draw(|frame| draw(frame, scene)).unwrap();
         terminal.backend().buffer().clone()
+    }
+
+    /// The picker list must window around the selection so ↑/↓ can always
+    /// reach every model, even when the catalog overflows the panel.
+    #[test]
+    fn picker_list_windows_to_keep_selection_visible() {
+        let mut picker = crate::picker::PickerState::empty();
+        picker.choices = (0..60)
+            .map(|index| {
+                crate::picker::model_choice("openrouter".into(), format!("m{index:03}"), None, None)
+            })
+            .collect();
+        picker.selected = 55;
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|frame| draw_picker(frame, &picker)).unwrap();
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(
+            rendered.contains("m055"),
+            "selected model must stay visible"
+        );
+        assert!(rendered.contains("of 60"), "overflow count must show");
+        assert!(
+            !rendered.contains("m001"),
+            "off-window models must not render"
+        );
+        assert!(
+            rendered.contains("REPORTED EFFORTS"),
+            "efforts line must stay pinned"
+        );
+    }
+
+    /// A picker notice (engine-open failure, discovery state) must be
+    /// visible in the footer, not swallowed.
+    #[test]
+    fn picker_footer_shows_the_notice() {
+        let mut picker = crate::picker::PickerState::empty();
+        picker.notice = Some("no custom credentials: export CUSTOM_API_KEY".into());
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|frame| draw_picker(frame, &picker)).unwrap();
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(rendered.contains("no custom credentials"));
+        assert!(
+            !rendered.contains("↑/↓ choose"),
+            "notice replaces the hint line"
+        );
     }
 
     /// The live view must own its background on every cell. If any region is
