@@ -132,6 +132,12 @@ pub enum FailureKind {
     ContentFilter,
     /// Request exceeded the context window.
     ContextLimit,
+    /// API key rejected; never retried.
+    Auth,
+    /// Provider rejected the request as invalid; never retried.
+    InvalidRequest,
+    /// Provider stream violated the protocol; never retried.
+    Protocol,
     /// Every allowed attempt failed.
     RetriesExhausted,
     /// Any other task failure.
@@ -285,9 +291,63 @@ impl FailureState {
                 title: "ContextLimit".to_owned(),
                 subtitle: None,
                 http_status,
-                body: "The request no longer fits the model's context window.".to_owned(),
-                action: "Compact the session or narrow the task.".to_owned(),
+                body: "The context is full. Not retried.".to_owned(),
+                action: "/compact, or start /new.".to_owned(),
                 command: Some("/compact".to_owned()),
+                retry_kind: None,
+                attempts: attempt.unwrap_or(1),
+                intact_turn,
+                elapsed_ms,
+            };
+        }
+        if failure.model_kind == Some(ModelErrorKind::Auth)
+            || lower.contains("invalid api key")
+            || lower.contains("unauthorized")
+        {
+            return Self {
+                kind: FailureKind::Auth,
+                title: "Auth".to_owned(),
+                subtitle: None,
+                http_status,
+                body: "The key was rejected. Not retried.".to_owned(),
+                action: "/account to fix the key.".to_owned(),
+                command: Some("/account".to_owned()),
+                retry_kind: None,
+                attempts: attempt.unwrap_or(1),
+                intact_turn,
+                elapsed_ms,
+            };
+        }
+        if failure.model_kind == Some(ModelErrorKind::InvalidRequest)
+            || lower.contains("invalid_request")
+            || lower.contains("invalid request")
+        {
+            return Self {
+                kind: FailureKind::InvalidRequest,
+                title: "InvalidRequest".to_owned(),
+                subtitle: None,
+                http_status,
+                body: "The request was rejected as invalid. Not retried.".to_owned(),
+                action: "/export the run record and report it.".to_owned(),
+                command: Some("/export".to_owned()),
+                retry_kind: None,
+                attempts: attempt.unwrap_or(1),
+                intact_turn,
+                elapsed_ms,
+            };
+        }
+        if failure.model_kind == Some(ModelErrorKind::Protocol)
+            || lower.contains("malformed")
+            || lower.contains("protocol error")
+        {
+            return Self {
+                kind: FailureKind::Protocol,
+                title: "Protocol".to_owned(),
+                subtitle: None,
+                http_status,
+                body: "The provider sent a malformed stream. Not retried.".to_owned(),
+                action: "/export the run record and report it.".to_owned(),
+                command: Some("/export".to_owned()),
                 retry_kind: None,
                 attempts: attempt.unwrap_or(1),
                 intact_turn,
@@ -311,8 +371,8 @@ impl FailureState {
             subtitle: None,
             http_status,
             body: reason.to_owned(),
-            action: "Review the failure and run the task again.".to_owned(),
-            command: Some("/retry".to_owned()),
+            action: "/export the run record and report it.".to_owned(),
+            command: Some("/export".to_owned()),
             retry_kind: None,
             attempts: attempt.unwrap_or(1),
             intact_turn,

@@ -90,6 +90,7 @@ pub(super) fn draw(
 
     let completed = reducer.task.status == Some(loom_core::kernel::session::TaskStatus::Completed);
     let cancelled = reducer.task.status == Some(loom_core::kernel::session::TaskStatus::Cancelled);
+    let failed = reducer.task.status == Some(loom_core::kernel::session::TaskStatus::Failed);
     // Completed view: settled turns collapse to one line; ^O expands them all.
     let collapsed = completed && !reducer.expanded.tools;
     let last_turn_key = reducer.execution_turns.keys().next_back().copied();
@@ -177,7 +178,17 @@ pub(super) fn draw(
             ));
             continue;
         }
-        if collapsed {
+        if failed && Some(*turn_number) == last_turn_key {
+            // Name the failure on the node; the card below carries the body.
+            lines.push(failed_turn_heading(
+                *turn_number,
+                display_turn,
+                width.saturating_sub(2),
+                turn_selected,
+                reducer,
+                set,
+            ));
+        } else if collapsed {
             // The final turn is the answer; it stays open.
             lines.push(answer_turn_heading(
                 *turn_number,
@@ -885,6 +896,64 @@ fn settled_turn_line(
 
 /// Heading of the final turn in the completed view: `● turn N answer` in
 /// sage with the committed usage and stop reason right-aligned.
+/// `● turn N  ✗ failed · <reason>` — the failed run's last turn. The card
+/// under the thread carries the full body; the node names the kind only.
+fn failed_turn_heading(
+    turn_key: u32,
+    engine_turn: Option<u32>,
+    width: usize,
+    selected: bool,
+    reducer: &Reducer,
+    set: crate::glyphs::GlyphSet,
+) -> Line<'static> {
+    let label = engine_turn.map_or_else(|| "history".to_owned(), |turn| format!("turn {turn}"));
+    let reason = reducer
+        .failure
+        .as_ref()
+        .map_or_else(|| "failed".to_owned(), |failure| {
+            format!("failed · {}", failure.title)
+        });
+    let usage = turn_usage(reducer, turn_key, false);
+    let right = if usage.is_empty() {
+        String::new()
+    } else {
+        usage
+    };
+    let mut spans = vec![
+        Span::styled(
+            format!("{} ", glyphs::glyph(Glyph::Bullet, set)),
+            fg(theme::AMBER),
+        ),
+        Span::styled(
+            label,
+            fg(if selected { theme::AMBER } else { theme::DIM }).add_modifier(if selected {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            }),
+        ),
+        Span::styled(
+            format!("  {}", glyphs::glyph(Glyph::Cross, set)),
+            fg(theme::CORAL),
+        ),
+        Span::styled(format!(" {reason}"), fg(theme::CORAL).add_modifier(Modifier::BOLD)),
+    ];
+    let left = spans
+        .iter()
+        .map(|span| span.content.chars().count())
+        .sum::<usize>();
+    let gap = width
+        .saturating_sub(left)
+        .saturating_sub(right.chars().count())
+        .saturating_sub(2);
+    spans.push(Span::styled(
+        " ".repeat(gap.max(1).saturating_sub(1)),
+        fg(theme::DIM),
+    ));
+    spans.push(Span::styled(right, fg(theme::DIM)));
+    rail_line(Rail::Committed, spans)
+}
+
 fn answer_turn_heading(
     turn_key: u32,
     engine_turn: Option<u32>,

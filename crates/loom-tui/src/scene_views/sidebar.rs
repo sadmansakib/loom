@@ -1108,6 +1108,9 @@ fn retry_attempt_lines(reducer: &Reducer, width: u16) -> Vec<Line<'static>> {
                 FailureKind::QuotaExhausted => "quota_exhausted",
                 FailureKind::ContentFilter => "content_filter",
                 FailureKind::ContextLimit => "context_limit",
+                FailureKind::Auth => "auth",
+                FailureKind::InvalidRequest => "invalid_request",
+                FailureKind::Protocol => "protocol",
                 FailureKind::RetriesExhausted => failure.retry_kind.as_deref().unwrap_or("error"),
                 FailureKind::Other => "error",
             };
