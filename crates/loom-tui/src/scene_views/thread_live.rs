@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use loom_core::kernel::agent::tools::DEFAULT_MAX_CONCURRENCY;
 use loom_core::kernel::transcript::{Item, ToolCall, ToolResult, ToolStatus};
 use ratatui::{
     Frame,
@@ -14,7 +15,7 @@ use ratatui::{
 
 use crate::{
     glyphs::{self, Glyph},
-    reducer::{Reducer, Selection, ToolState},
+    reducer::{Reducer, Selection, ToolGroup, ToolState},
     theme,
 };
 
@@ -69,7 +70,10 @@ pub(super) fn draw(
                 format!("{} ", glyphs::glyph(Glyph::Prompt, set)),
                 fg(theme::AMBER),
             ),
-            Span::styled(prompt, fg(theme::IVORY).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                prompt.to_owned(),
+                fg(theme::IVORY).add_modifier(Modifier::BOLD),
+            ),
         ]));
     }
     let mut rendered_retries = BTreeSet::new();
@@ -85,6 +89,7 @@ pub(super) fn draw(
         .collect::<BTreeMap<_, _>>();
 
     let completed = reducer.task.status == Some(loom_core::kernel::session::TaskStatus::Completed);
+    let cancelled = reducer.task.status == Some(loom_core::kernel::session::TaskStatus::Cancelled);
     // Completed view: settled turns collapse to one line; ^O expands them all.
     let collapsed = completed && !reducer.expanded.tools;
     let last_turn_key = reducer.execution_turns.keys().next_back().copied();
@@ -135,6 +140,31 @@ pub(super) fn draw(
         if turn_selected {
             selected_anchor = Some(lines.len());
         }
+        if cancelled && Some(*turn_number) == last_turn_key {
+            // The cancelled turn renders as the cancellation ledger: prompts,
+            // a stopped node, then every call grouped by how far it got.
+            for prompt in &turn.user_inputs {
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        format!("{} ", glyphs::glyph(Glyph::Prompt, set)),
+                        fg(theme::AMBER),
+                    ),
+                    Span::styled(
+                        prompt.clone(),
+                        fg(theme::IVORY).add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+            }
+            selected_anchor = selected_anchor.or(cancelled_turn_block(
+                &mut lines,
+                reducer,
+                *turn_number,
+                display_turn,
+                width.saturating_sub(2),
+                set,
+            ));
+            continue;
+        }
         if collapsed && Some(*turn_number) != last_turn_key {
             // One settled line per earlier turn; ^O expands everything.
             lines.push(settled_turn_line(
@@ -179,7 +209,7 @@ pub(super) fn draw(
                         fg(theme::AMBER),
                     ),
                     Span::styled(
-                        input.as_str(),
+                        input.as_str().to_owned(),
                         fg(theme::IVORY).add_modifier(Modifier::BOLD),
                     ),
                 ]));
@@ -551,6 +581,256 @@ fn turn_usage(reducer: &Reducer, turn_key: u32, streaming: bool) -> String {
 
 /// One-line summary of a settled turn in the collapsed completed view:
 /// `● turn N ✓ 4 calls · 9,870 in · 301 out` with a dim ^O affordance.
+/// One cancelled turn's call, projected from transcript + reducer tool map.
+struct CancelledCall {
+    call_id: String,
+    name: String,
+    arguments: Option<String>,
+    status: Option<ToolStatus>,
+    content: Option<String>,
+    /// Both timestamps exist only for calls that finished before the cancel.
+    duration_ms: Option<u64>,
+}
+
+fn cancelled_calls(reducer: &Reducer, turn_key: u32) -> Vec<CancelledCall> {
+    let mut calls = Vec::new();
+    let mut seen = BTreeSet::new();
+    if let Some(turn) = reducer.execution_turns.get(&turn_key) {
+        for item in &turn.transcript {
+            if let Item::Assistant(message) = item {
+                for call in &message.tool_calls {
+                    if seen.insert(call.id.to_string()) {
+                        calls.push(cancelled_call(reducer, call.id.to_string(), &call.name));
+                    }
+                }
+            }
+        }
+    }
+    for call_id in reducer.tools.keys() {
+        if reducer.tool_call_turn(call_id) == Some(turn_key)
+            && seen.insert(call_id.clone())
+            && let Some(tool) = reducer.tools.get(call_id)
+        {
+            calls.push(CancelledCall {
+                call_id: call_id.clone(),
+                name: tool.name.clone(),
+                arguments: tool.arguments.clone(),
+                status: tool.status,
+                content: tool.content_head.clone(),
+                duration_ms: None,
+            });
+        }
+    }
+    calls
+}
+
+fn cancelled_call(reducer: &Reducer, call_id: String, name: &str) -> CancelledCall {
+    let tool = reducer.tools.get(&call_id);
+    let arguments = tool.map_or_else(
+        || None,
+        |tool| tool.arguments.clone(),
+    );
+    CancelledCall {
+        arguments,
+        status: tool.and_then(|tool| tool.status),
+        content: tool.and_then(|tool| tool.content_head.clone()),
+        duration_ms: tool.and_then(|tool| {
+            Some(tool.completed_at_millis?.saturating_sub(tool.started_at_millis?))
+        }),
+        call_id,
+        name: name.to_owned(),
+    }
+}
+
+fn group_of(status: Option<&ToolStatus>) -> ToolGroup {
+    match status {
+        Some(ToolStatus::Success) | Some(ToolStatus::Error(_)) => ToolGroup::Completed,
+        Some(ToolStatus::Cancelled { started: true }) => ToolGroup::Interrupted,
+        _ => ToolGroup::NotRun,
+    }
+}
+
+/// True when a tool name is in the known read-only set. Unknown names count
+/// as possibly writing; the ledger only claims "read-only" when every call
+/// in the turn is known-safe.
+fn is_known_read_only(name: &str) -> bool {
+    READ_ONLY_TOOLS.contains(&name)
+}
+
+/// Renders the cancelled turn: stopped node, tool-class line, the three
+/// ledger groups, and the nothing-was-lost notice. Returns the line index
+/// of the node line for selection scrolling.
+fn cancelled_turn_block<'a>(
+    lines: &mut Vec<Line<'a>>,
+    reducer: &'a Reducer,
+    turn_key: u32,
+    display_turn: Option<u32>,
+    width: usize,
+    set: crate::glyphs::GlyphSet,
+) -> Option<usize> {
+    let turn_label =
+        display_turn.map_or_else(|| "history".to_owned(), |number| format!("turn {number}"));
+    let anchor = lines.len();
+    // Node line: `● turn 4  ⊘ cancelled by you` with committed usage right.
+    let usage = turn_usage(reducer, turn_key, false);
+    let left = format!(
+        "{} {turn_label}  {} cancelled by you",
+        glyphs::glyph(Glyph::Bullet, set),
+        glyphs::glyph(Glyph::Cancel, set),
+    );
+    let right = if usage.is_empty() {
+        "committed".to_owned()
+    } else {
+        format!("committed · {usage}")
+    };
+    let gap = usize::from(width)
+        .saturating_sub(left.chars().count() + right.chars().count() + 2)
+        .max(1);
+    lines.push(Line::from(vec![
+        Span::styled(format!("{left}  "), fg(theme::AMBER)),
+        Span::raw(" ".repeat(gap.saturating_sub(2))),
+        Span::styled(right, fg(theme::DIM)),
+    ]));
+
+    let calls = cancelled_calls(reducer, turn_key);
+    let read_only = calls.iter().all(|call| is_known_read_only(&call.name));
+    let class = if read_only { "read-only " } else { "" };
+    lines.push(Line::from(Span::styled(
+        format!(
+            "{} {class}calls · concurrency bound {DEFAULT_MAX_CONCURRENCY}",
+            calls.len()
+        ),
+        fg(theme::DIM),
+    )));
+
+    for group in [ToolGroup::Completed, ToolGroup::Interrupted, ToolGroup::NotRun] {
+        let members: Vec<&CancelledCall> = calls
+            .iter()
+            .filter(|call| group_of(call.status.as_ref()) == group)
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        let (glyph, color, word) = match group {
+            ToolGroup::Completed => (Glyph::Check, theme::SAGE, "completed"),
+            ToolGroup::Interrupted => (Glyph::Warning, theme::AMBER, "interrupted"),
+            ToolGroup::NotRun => (Glyph::Pending, theme::DIM, "not run"),
+        };
+        let group_selected = matches!(
+            reducer.selected,
+            Some(Selection::ToolGroup(selected)) if selected == group
+        );
+        let mut header_style = fg(color);
+        if group_selected {
+            header_style = header_style.add_modifier(Modifier::BOLD);
+        }
+        lines.push(rail_existing(
+            Rail::Committed,
+            Line::from(Span::styled(
+                format!("{} {word} {}", glyphs::glyph(glyph, set), members.len()),
+                header_style,
+            )),
+        ));
+        let expanded = reducer.expanded_groups.contains(&group);
+        let shown = if expanded {
+            &members[..]
+        } else {
+            &members[..members.len().min(3)]
+        };
+        for call in shown {
+            lines.extend(render_live_tool_row(
+                reducer,
+                Rail::Committed,
+                width,
+                &call.name,
+                call.arguments.as_deref().unwrap_or("{}"),
+                call.status,
+                call.content.as_deref(),
+                call.duration_ms,
+                false,
+                false,
+                false,
+                &call.call_id,
+                false,
+                set,
+            ));
+        }
+        let hidden = members.len() - shown.len();
+        if hidden > 0 {
+            lines.push(rail_existing(Rail::Committed, Line::from(Span::styled(
+                format!(
+                    "{} {hidden} more {word} · ^O",
+                    glyphs::glyph(Glyph::Spinner, set)
+                ),
+                fg(theme::DIM),
+            ))));
+        }
+    }
+
+    lines.extend(cancelled_notice_lines(&calls, turn_key, set));
+    lines.push(Line::from(""));
+    Some(anchor)
+}
+
+/// The notice under the ledger. The read-only claim is only made when every
+/// interrupted call is provably side-effect free.
+fn cancelled_notice_lines(
+    calls: &[CancelledCall],
+    turn_key: u32,
+    set: crate::glyphs::GlyphSet,
+) -> Vec<Line<'static>> {
+    let completed = calls
+        .iter()
+        .filter(|call| group_of(call.status.as_ref()) == ToolGroup::Completed)
+        .count();
+    let interrupted: Vec<&CancelledCall> = calls
+        .iter()
+        .filter(|call| group_of(call.status.as_ref()) == ToolGroup::Interrupted)
+        .collect();
+    let writing: Vec<&str> = interrupted
+        .iter()
+        .filter(|call| !is_known_read_only(&call.name))
+        .map(|call| call.name.as_str())
+        .collect();
+    let safety = if writing.is_empty() {
+        Span::styled(
+            "Interrupted calls may have side effects. These were read-only, so none did.",
+            fg(theme::DIM),
+        )
+    } else {
+        Span::styled(
+            format!(
+                "Interrupted calls may have side effects: {}. Check the working tree.",
+                writing.join(", ")
+            ),
+            fg(theme::AMBER),
+        )
+    };
+    // Line-based renderer: the amber border reads as thin rules around the
+    // notice instead of a widget Block.
+    let rule = Span::styled("─".repeat(28), fg(theme::AMBER));
+    vec![
+        Line::from(rule.clone()),
+        Line::from(Span::styled(
+            format!(
+                "{} Task cancelled. Nothing was lost.",
+                glyphs::glyph(Glyph::Cancel, set)
+            ),
+            fg(theme::AMBER).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            format!(
+                "Turn {turn_key} was committed whole: {completed} results for {completed} calls. The next task sees exactly what ran."
+            ),
+            fg(theme::IVORY),
+        )),
+        Line::from(safety),
+        Line::from(rule),
+    ]
+}
+
+/// `● turn N ✓ <calls> calls · <in> in · <out> out` — one line per settled
+/// turn while the completed view is collapsed.
 fn settled_turn_line(
     turn_key: u32,
     engine_turn: Option<u32>,
