@@ -1085,10 +1085,10 @@ pub(crate) fn rewind_panel(rows: &[loom_core::kernel::rewind::RewindBoundary]) -
         "the fork keeps [0, IDX) · the original session stays intact",
         fg(theme::DIM),
     ))];
-    // The fork is conversation-only; later file edits stay in the tree.
-    // The CLI owns the tiered restore, so point at it.
+    // The fork is conversation-only unless `--restore` is passed; the
+    // panel says both halves so the tree is never silently left behind.
     lines.push(Line::from(Span::styled(
-        "later file edits stay in the tree · `loom rewind --restore-workspace` undoes them",
+        "later file edits stay in the tree · /rewind IDX --restore reverts them",
         fg(theme::DIM),
     )));
     let shown = rows.len().min(20);

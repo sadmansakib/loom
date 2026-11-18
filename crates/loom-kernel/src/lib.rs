@@ -26,3 +26,4 @@ pub mod tool;
 pub mod tool_cache;
 mod tool_call;
 pub mod transcript;
+pub mod workspace;

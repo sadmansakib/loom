@@ -1,8 +1,8 @@
 //! Workspace snapshots for the rewind surface (`docs/rewind-design.md`
-//! §4 tiers 1–2 and §5 safety rule).
+//! §4 tier 1 and §5 safety rule).
 //!
-//! Three operations, all pure process concerns (the engine never touches
-//! git directly outside worktrees; this is the CLI adapter's seam):
+//! Tier 1 is the CLI adapter's seam (the engine never touches git
+//! directly outside worktrees):
 //!
 //! - [`snapshot_start`] runs at `loom run` start, before the task can
 //!   touch the tree, and captures the workspace's git HEAD when — and
@@ -14,21 +14,20 @@
 //!   the clean start). Refusal beats best-effort: every claim the
 //!   restore makes is checked first, and the mutation writes a recovery
 //!   snapshot before it resets anything (invariant 2).
-//! - [`plan_boundary_restore`] / [`apply_boundary_restore`] restore to
-//!   any transcript boundary from the per-turn pre-images tools capture
-//!   at execution time (tier 2). No git is involved: every claim is a
-//!   recorded effect, so the same restore works on a dirty checkout or
-//!   a workspace with no repository at all.
+//!
+//! Tier 2 (boundary restores from recorded pre-images) lives in
+//! `loom_kernel::workspace`, shared with the TUI and `loom chat`.
 
 use std::path::Path;
 
-mod boundary;
 mod restore;
 mod snapshot;
 #[cfg(test)]
 mod tests;
 
-pub use boundary::*;
+pub use loom_core::kernel::workspace::{
+    BoundaryRestorePlan, apply_boundary_restore, boundary_restore_summary, plan_boundary_restore,
+};
 pub use restore::*;
 pub use snapshot::*;
 

@@ -625,6 +625,9 @@ async fn run_interactive(
             let Some((engine, session)) = active.as_mut() else {
                 continue;
             };
+            if let Some(note) = record_start_checkpoint(&config, session) {
+                notice = Some(note);
+            }
             let (sink, mut events) = ChannelEventSink::new();
             let task_control = TaskControl::new();
             if std::mem::take(&mut compact_next) {
@@ -1996,9 +1999,79 @@ async fn resume_session(
     }
 }
 
+/// What a `/rewind IDX --restore` did, for the notice line.
+#[derive(Debug)]
+struct Restored {
+    rewritten: usize,
+    deleted: usize,
+    snapshot: PathBuf,
+}
+
+/// Forks `session` at `boundary` through the store, optionally restoring
+/// the tree first (planned read-only before the fork, applied after —
+/// `docs/rewind-design.md` invariants 2 and 6).
+fn fork_session(
+    db_path: &Path,
+    session: &Session,
+    boundary: &loom_core::kernel::rewind::RewindBoundary,
+    restore: bool,
+    accept_unrestorable: bool,
+) -> Result<(loom_core::SessionId, Option<Restored>)> {
+    let store =
+        loom_core::store::SqliteStore::open(db_path).context("opening the session store")?;
+    let plan = if restore {
+        let checkpoint = store.start_checkpoint(&session.id)?.with_context(|| {
+            "no start checkpoint recorded for this session, so its workspace \
+             is unknown (the conversation fork alone is available)"
+        })?;
+        let plan = loom_core::kernel::workspace::plan_boundary_restore(
+            session,
+            boundary.index,
+            &checkpoint.workspace,
+        )?;
+        if !plan.commands.is_empty() && !accept_unrestorable {
+            anyhow::bail!(
+                "the dropped region ran {} command(s) Loom cannot undo; pass \
+                 --accept-unrestorable to restore the provable file changes \
+                 anyway",
+                plan.commands.len()
+            );
+        }
+        Some(plan)
+    } else {
+        None
+    };
+    let new_id = loom_core::SessionId::new();
+    store.fork(
+        &session.id,
+        loom_core::kernel::transcript::ItemIndex::from(boundary.index),
+        &new_id,
+    )?;
+    let restored = match &plan {
+        Some(plan) => {
+            let snapshot = loom_core::kernel::workspace::apply_boundary_restore(plan, &store)?;
+            let rewritten = plan
+                .entries
+                .iter()
+                .filter(|entry| entry.content.is_some())
+                .count();
+            Some(Restored {
+                rewritten,
+                deleted: plan.entries.len() - rewritten,
+                snapshot,
+            })
+        }
+        None => None,
+    };
+    Ok((new_id, restored))
+}
+
 /// `/rewind`: list the fork boundaries of the live session, or fork at
-/// `IDX` and swap the view onto the fork. The original session is never
-/// touched — rewind is a copy (`docs/rewind-design.md`).
+/// `IDX` and swap the view onto the fork. `--restore` also rewinds the
+/// tree to that boundary from recorded pre-images (`--accept-unrestorable`
+/// lets it proceed past commands, which no pre-image can undo). The
+/// original session is never touched — rewind is a copy
+/// (`docs/rewind-design.md`).
 async fn rewind_action(
     text: &str,
     config: &EngineConfig,
@@ -2019,6 +2092,9 @@ async fn rewind_action(
             format!("{} boundaries · /rewind IDX forks", rows.len()),
         );
     };
+    let flags: Vec<&str> = words.collect();
+    let restore = flags.contains(&"--restore");
+    let accept = flags.contains(&"--accept-unrestorable");
     let Ok(index) = arg.parse::<u32>() else {
         return (
             None,
@@ -2031,16 +2107,8 @@ async fn rewind_action(
             format!("boundary {index} is not a cut point · bare /rewind lists them"),
         );
     };
-    let new_id = loom_core::SessionId::new();
-    let fork = loom_core::store::SqliteStore::open(&config.db_path).and_then(|store| {
-        store.fork(
-            &session.id,
-            loom_core::kernel::transcript::ItemIndex::from(boundary.index),
-            &new_id,
-        )
-    });
-    match fork {
-        Ok(_) => {
+    match fork_session(&config.db_path, session, boundary, restore, accept) {
+        Ok((new_id, restored)) => {
             // The engine is already open; resume swaps the live handle
             // onto the fork and rebuilds the thread from its events.
             let message = resume_session(
@@ -2053,16 +2121,56 @@ async fn rewind_action(
                 &new_id.to_string(),
             )
             .await;
+            let restored = restored.map_or_else(String::new, |done| {
+                format!(
+                    " · restored {} file(s), deleted {} (recovery snapshot: {})",
+                    done.rewritten,
+                    done.deleted,
+                    done.snapshot.display()
+                )
+            });
             (
                 None,
                 format!(
-                    "forked at {} ({}) · {message}",
+                    "forked at {} ({}){restored} · {message}",
                     boundary.index, boundary.kind
                 ),
             )
         }
         Err(error) => (None, format!("rewind failed: {error}")),
     }
+}
+
+/// Records the start checkpoint the CLI records at `loom run` start, so
+/// a TUI-started session can `/rewind IDX --restore` (the tier-2 plan
+/// reads its workspace). The TUI has no tier-1 surface, so only the
+/// workspace is recorded: tier 2 needs nothing more, and `--to-start`
+/// from the CLI still refuses with the recorded reason. Sessions that
+/// already have one (resumed, or started by `loom run`) are left alone.
+fn record_start_checkpoint(config: &EngineConfig, session: &Session) -> Option<String> {
+    let store = match loom_core::store::SqliteStore::open(&config.db_path) {
+        Ok(store) => store,
+        Err(error) => return Some(format!("no start checkpoint recorded: {error}")),
+    };
+    // Never overwrite: a resumed session's original checkpoint has
+    // tier-1 meaning the TUI cannot reproduce.
+    match store.start_checkpoint(&session.id) {
+        Ok(Some(_)) => return None,
+        Ok(None) => {}
+        Err(error) => return Some(format!("no start checkpoint recorded: {error}")),
+    }
+    let checkpoint = loom_core::kernel::store::StartCheckpoint {
+        workspace: std::fs::canonicalize(&config.workspace)
+            .unwrap_or_else(|_| config.workspace.clone()),
+        head: None,
+        reason: Some("workspace snapshot not recorded by the TUI".to_owned()),
+    };
+    let recorded = store
+        .ensure_session(&session.id)
+        .and_then(|()| store.record_start_checkpoint(&session.id, &checkpoint));
+    recorded
+        .err()
+        .map(|error| format!("no start checkpoint recorded: {error}"))
 }
 
 async fn open_engine(
@@ -2197,6 +2305,88 @@ mod tests {
         assert_eq!(clear_all_sessions(&path), Ok(2));
         let store = loom_core::store::SqliteStore::open(&path).unwrap();
         assert_eq!(store.session_ids().unwrap().len(), 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn fork_session_plans_restore_before_forking() {
+        let path = std::env::temp_dir().join(format!("loom-fork-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let id = loom_core::SessionId::new();
+        {
+            let store = loom_core::store::SqliteStore::open(&path).unwrap();
+            store.ensure_session(&id).unwrap();
+            store
+                .append_item(
+                    &id,
+                    loom_core::kernel::transcript::ItemIndex::from(0),
+                    &loom_core::kernel::transcript::Item::User {
+                        text: "go".to_owned(),
+                    },
+                )
+                .unwrap();
+        }
+        let mut session = Session::new(id);
+        session
+            .push_item(loom_core::kernel::transcript::Item::User {
+                text: "go".to_owned(),
+            })
+            .unwrap();
+        let boundary = loom_core::kernel::rewind::RewindBoundary {
+            index: 0,
+            kind: "user".to_owned(),
+            head: "go".to_owned(),
+        };
+
+        // A restore without a start checkpoint is refused before the fork,
+        // so no orphan fork id is left in the store.
+        let error =
+            fork_session(&path, &session, &boundary, true, false).expect_err("no checkpoint");
+        assert!(
+            error.to_string().contains("no start checkpoint"),
+            "error said: {error}"
+        );
+        assert_eq!(
+            loom_core::store::SqliteStore::open(&path)
+                .unwrap()
+                .session_ids()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // The conversation-only fork still works and copies nothing.
+        let (fork_id, restored) = fork_session(&path, &session, &boundary, false, false).unwrap();
+        assert!(restored.is_none());
+        let store = loom_core::store::SqliteStore::open(&path).unwrap();
+        assert!(store.load(&fork_id).unwrap().is_some());
+        assert_eq!(store.session_ids().unwrap().len(), 2);
+
+        // With a checkpoint recorded, --restore plans and applies: the
+        // dropped region has no file effects, so nothing is rewritten,
+        // but the recovery snapshot still lands before any mutation.
+        let workspace = std::env::temp_dir().join(format!("loom-fork-ws-{}", std::process::id()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        store
+            .record_start_checkpoint(
+                &session.id,
+                &loom_core::kernel::store::StartCheckpoint {
+                    workspace: workspace.clone(),
+                    head: None,
+                    reason: None,
+                },
+            )
+            .unwrap();
+        let (_, restored) = fork_session(&path, &session, &boundary, true, false).unwrap();
+        let restored = restored.expect("restore ran");
+        assert_eq!(restored.rewritten, 0);
+        assert!(restored.snapshot.is_dir());
+        assert!(
+            restored
+                .snapshot
+                .starts_with(workspace.join(".loom").join("rewind"))
+        );
+        let _ = std::fs::remove_dir_all(&workspace);
         let _ = std::fs::remove_file(&path);
     }
 

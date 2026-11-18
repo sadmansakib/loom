@@ -2275,6 +2275,13 @@ Two small gaps surfaced and are recorded here so they are not lost
    whole surface without leaving the prompt — `/rewind` lists
    boundaries, `/rewind IDX` forks and continues from the fork
    in-session, `--restore` carries the tree with it.
+   TUI parity shipped 2026-11-18: `/stats` renders the session's
+   transcript-derived numbers, `/rewind` lists boundaries in the info
+   panel, `/rewind IDX` forks in place, and `/rewind IDX --restore`
+   applies the tier-2 tree restore (with `--accept-unrestorable` past
+   the `commands_run` gate) — the boundary/restore derivation lives in
+   `loom_kernel::rewind` and `loom_kernel::workspace`, shared with the
+   CLI so the two cannot drift.
    Rollout step 2 shipped 2026-11-06: `StartCheckpoint` recorded by
    `loom run` at session start (schema v4 `start_checkpoints` table;
    clean checkout stores the HEAD, dirty/non-git stores the refusal

@@ -83,7 +83,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "/rewind",
-        blurb: "list fork boundaries · /rewind IDX forks there",
+        blurb: "list fork boundaries · /rewind IDX [--restore] forks",
     },
     Command {
         name: "/help",
