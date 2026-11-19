@@ -310,7 +310,9 @@ fn build_loom_linux(base: &Path) -> PathBuf {
             &format!("{}:/src", root.display()),
             "-w",
             "/src",
-            "rust:1",
+            // `rust:1` floats below the workspace rust-version (observed
+            // 1.99.1 vs required 1.100); pin to the workspace MSRV tag.
+            "rust:1.100",
             "sh",
             "-c",
             "rustup target add x86_64-unknown-linux-musl && \

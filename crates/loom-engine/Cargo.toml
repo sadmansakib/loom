@@ -38,7 +38,12 @@ futures = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { workspace = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(all(target_os = "linux", not(target_env = "gnu")))'.dependencies]
+# Static musl (containers, the eval sweep) has no session D-Bus and no
+# libdbus to link against — keyutils is the headless store there.
+linux-keyutils-keyring-store = { workspace = true }
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 dbus-secret-service-keyring-store = { workspace = true }
 linux-keyutils-keyring-store = { workspace = true }
 

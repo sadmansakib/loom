@@ -102,7 +102,12 @@ sandbox = false
 program = "git"
 sandbox = false
 EOF
-git -C /testbed for-each-ref --format='%(refname)' | grep -v '^HEAD$' | grep -v '^refs/heads/master$' | while read -r ref; do git -C /testbed update-ref -d "$ref" 2>/dev/null || true; done; git -C /testbed reflog expire --expire=now --all 2>/dev/null || true; git -C /testbed gc --prune=now --quiet 2>/dev/null || true
+# The container is the isolation boundary and ships no bwrap, so the
+# passthrough rules above must survive the operator trust gate
+# (0ce2aa9): pin the seeded manifest before the run, or `restricted()`
+# re-sandboxes every command and each exec dies on a missing bwrap.
+/loom/loom trust /testbed
+git -C /testbed for-each-ref --format='%(refname)' | grep -v '^HEAD$' | grep -v '^refs/heads/master$' | while read -r ref; do branch=$(git -C /testbed symbolic-ref -q HEAD || true); [ "$ref" = "$branch" ] && continue; git -C /testbed update-ref -d "$ref" 2>/dev/null || true; done; git -C /testbed reflog expire --expire=now --all 2>/dev/null || true; git -C /testbed gc --prune=now --quiet 2>/dev/null || true
 if [ -n "${LOOM_BASE_URL:-}" ]; then set -- --base-url "$LOOM_BASE_URL"; else set --; fi; timeout "$LOOM_TIMEOUT_SECS" /loom/loom run --json --no-save --provider "$LOOM_PROVIDER" --model "$LOOM_MODEL" "$@" --max-turns "$LOOM_MAX_TURNS" --workspace /testbed "$(cat /prompt.txt)" > /out/run.json 2> /out/run.err; status=$?; rm -rf /testbed/.loom; cd /testbed && git add -A && git diff --cached > /out/patch.diff 2> /out/patch.err; exit $status"#;
 
 /// Which agent the container runs. `Loom` is the product under test;
@@ -446,6 +451,16 @@ fn docker_argv_mounts_and_env_without_a_shell() {
     // It seeds a passthrough commands manifest (the container is the
     // sandbox) and removes it again so the patch stays clean.
     assert!(CONTAINER_SCRIPT.contains("/testbed/.loom/commands.toml"));
+    // The seeded manifest is pinned before the run: unpinned, the
+    // trust gate strips `sandbox = false` and every exec dies on the
+    // bwrap the testbed images do not ship.
+    let trust_pos = CONTAINER_SCRIPT
+        .find("/loom/loom trust")
+        .expect("script pins the manifest");
+    let run_pos = CONTAINER_SCRIPT
+        .find("/loom/loom run")
+        .expect("script runs loom");
+    assert!(trust_pos < run_pos, "pin before the run");
     assert!(CONTAINER_SCRIPT.contains("program = \"python3\""));
     assert!(CONTAINER_SCRIPT.contains("sandbox = false"));
     assert!(CONTAINER_SCRIPT.contains("rm -rf /testbed/.loom;"));
@@ -552,6 +567,10 @@ fn container_script_strips_the_testbed_history_before_the_agent_runs() {
     assert!(strip.contains("update-ref -d"));
     assert!(strip.contains("reflog expire --expire=now --all"));
     assert!(strip.contains("grep -v '^refs/heads/master$'"));
+    // The active branch (main, not master, in most testbeds) must
+    // survive the strip or HEAD dangles and the whole tree diffs as
+    // new — a 30 MB garbage patch.
+    assert!(strip.contains("symbolic-ref -q HEAD"));
     assert!(strip.contains("gc --prune=now"));
     assert!(
         strip.contains("git -C /testbed for-each-ref"),

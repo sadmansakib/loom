@@ -84,7 +84,7 @@ fn ensure_default_store() {
             Ok(store) => keyring_core::set_default_store(store),
             Err(error) => tracing::warn!(%error, "keychain store unavailable"),
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
         {
             let secret_service = match dbus_secret_service_keyring_store::Store::new() {
                 Ok(store) => {
@@ -104,6 +104,15 @@ fn ensure_default_store() {
                     Ok(store) => keyring_core::set_default_store(store),
                     Err(error) => tracing::warn!(%error, "kernel keyutils store unavailable"),
                 }
+            }
+        }
+        // Static musl: no session D-Bus to ask, no libdbus to link —
+        // kernel keyutils is the store (Cargo.toml gates the split).
+        #[cfg(all(target_os = "linux", not(target_env = "gnu")))]
+        {
+            match linux_keyutils_keyring_store::Store::new() {
+                Ok(store) => keyring_core::set_default_store(store),
+                Err(error) => tracing::warn!(%error, "kernel keyutils store unavailable"),
             }
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
