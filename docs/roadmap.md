@@ -822,7 +822,26 @@ adds four more framing findings and backlog items 26–31 below.
       way twice (noise). The harness neither helps nor hurts a
       strong model on this suite — the G4/G5 claim stays strictly
       about *weaker* models. Decision 2026-11-07: the next contrast
-      reuses the gpt-6-luna vehicle. Record:
+      reuses the gpt-6-luna vehicle. **2026-11-19: G4/G5 EXECUTED at
+      the maintenance bar, $0, and the claim is null at the nano tier
+      too** — kilo gateway, `nemotron-3.5-lightning` (picked as the
+      lightest high-tok/s vehicle, ~216 tok/s measured; lfm-3-1.7b
+      disqualified by its 8K output cap on a reasoning model), N=5
+      full-vs-bare, shared musl binary, official scorer: medians
+      identical (1/5 both arms, same single instance —
+      scikit-learn-14141, the probe's resolution), full at 1.13×
+      requests / 1.28× prompt tokens at ~92% cache. The 2026-10-23
+      directional probe (full 1/5, bare 0/5) does not replicate at
+      N=5. With strong and nano both null, harness lift is measured
+      null at both ends of the model range; any further contrast needs
+      a concrete reason to expect a different sign at mid tier.
+      Record: `docs/benchmarks/`
+      `swebench-n5-contrast-kilo-nemotron-lightning.md`. Four eval-path
+      regressions found and fixed en route (trust gate stripping the
+      container's `sandbox = false`, anti-cheat ref-strip dangling
+      `main`-branched HEADs, `rust:1` below MSRV, keyring crate not
+      musl-safe) — post-11-07 commits the previous sweep never
+      exercised. Record:
       `docs/benchmarks/swebench-n5-contrast-gpt-6-luna.md`. The number this
      must produce is the G4/G5 headline in `docs/benchmarks/`: the
      claim that Loom raises a weaker model's success rate, which the
