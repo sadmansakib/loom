@@ -3783,6 +3783,7 @@ impl loom_kernel::agent::DiagnosticsSource for CountingDiagnostics {
     fn check<'a>(
         &'a self,
         _workspace: &'a std::path::Path,
+        _anchors: &'a [String],
         _cancellation: &'a CancellationToken,
     ) -> BoxFuture<'a, Option<loom_kernel::agent::Diagnostic>> {
         *self.calls.lock().unwrap() += 1;

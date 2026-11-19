@@ -352,6 +352,52 @@ fn secondary_python_markers_alone_still_detect() {
     assert_eq!(detect_ecosystem(dir.path()), Some(Ecosystem::Python));
 }
 
+#[test]
+fn package_roots_prefer_the_nearest_enclosing_marker() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("package.json"), "{}\n").expect("package.json");
+    let api = dir.path().join("services/api");
+    let web = dir.path().join("services/web");
+    std::fs::create_dir_all(&api).expect("create api");
+    std::fs::create_dir_all(&web).expect("create web");
+    std::fs::write(api.join("setup.py"), "").expect("setup.py");
+    std::fs::write(web.join("go.mod"), "module example.com/web\n").expect("go.mod");
+
+    let roots = package_roots(
+        dir.path(),
+        &[
+            "services/api/x.py".to_owned(),
+            "services/web/main.go".to_owned(),
+            "readme.md".to_owned(),
+        ],
+    );
+    assert_eq!(roots, vec![api, web, dir.path().to_path_buf()]);
+}
+
+#[test]
+fn package_roots_fall_back_dedup_and_cap() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // No markers anywhere: every anchor falls back to the workspace.
+    assert_eq!(
+        package_roots(dir.path(), &[]),
+        vec![dir.path().to_path_buf()]
+    );
+    assert_eq!(
+        package_roots(dir.path(), &["a/x.py".to_owned(), "a/y.py".to_owned()]),
+        vec![dir.path().to_path_buf()]
+    );
+
+    // Four packages, three checked: the cap bounds a polyglot sweep.
+    let mut anchors = Vec::new();
+    for index in 0..4 {
+        let package = dir.path().join(format!("p{index}"));
+        std::fs::create_dir_all(&package).expect("create package");
+        std::fs::write(package.join("setup.py"), "").expect("setup.py");
+        anchors.push(format!("p{index}/m.py"));
+    }
+    assert_eq!(package_roots(dir.path(), &anchors).len(), 3);
+}
+
 #[tokio::test]
 async fn missing_program_surfaces_as_execution_error() {
     // An explicit ecosystem skips detection (the root does not exist),

@@ -23,7 +23,7 @@ mod render;
 mod tool;
 
 pub(crate) use ecosystem::Scope;
-pub use ecosystem::{Ecosystem, detect_ecosystem};
+pub use ecosystem::{Ecosystem, detect_ecosystem, package_roots};
 pub(crate) use render::render;
 pub use tool::VerifyTool;
 

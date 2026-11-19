@@ -32,11 +32,16 @@ pub struct Diagnostic {
 
 /// A source of repository checks the loop can invoke without a model call.
 pub trait DiagnosticsSource: Send + Sync {
-    /// Runs the workspace's check. `None` = no evidence (no supported
-    /// ecosystem, a policy refusal, or an execution failure).
+    /// Runs the check for `anchors` — workspace-relative files the
+    /// evidence should target (task-relevant files at the baseline,
+    /// files changed so far after edits). Implementations resolve them
+    /// to the package roots worth checking; empty anchors mean the
+    /// whole workspace. `None` = no evidence (no supported ecosystem, a
+    /// policy refusal, or an execution failure).
     fn check<'a>(
         &'a self,
         workspace: &'a Path,
+        anchors: &'a [String],
         cancellation: &'a CancellationToken,
     ) -> BoxFuture<'a, Option<Diagnostic>>;
 }
@@ -49,6 +54,7 @@ impl DiagnosticsSource for NoDiagnostics {
     fn check<'a>(
         &'a self,
         _workspace: &'a Path,
+        _anchors: &'a [String],
         _cancellation: &'a CancellationToken,
     ) -> BoxFuture<'a, Option<Diagnostic>> {
         Box::pin(async { None })

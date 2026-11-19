@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use loom_kernel::tool::ToolError;
 use schemars::JsonSchema;
@@ -77,6 +77,42 @@ pub fn detect_ecosystem(root: &Path) -> Option<Ecosystem> {
 #[must_use]
 pub(crate) fn detect_ecosystem_for(root: &Path, scope: Scope) -> Option<Ecosystem> {
     best_ecosystem(root, |ecosystem| ecosystem.command(scope).is_ok())
+}
+
+/// Package roots one diagnosis may check, bounding a polyglot repo's
+/// worst case.
+const MAX_PACKAGE_ROOTS: usize = 3;
+
+/// Resolves the package roots a diagnosis should check for `anchors`:
+/// for each workspace-relative anchor, the deepest directory from the
+/// workspace down the anchor's path that carries an ecosystem marker —
+/// the nearest enclosing package — or the workspace itself when no
+/// marker encloses it. Empty anchors anchor at the workspace root.
+/// Deduplicated, order-stable, capped.
+#[must_use]
+pub fn package_roots(workspace: &Path, anchors: &[String]) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for anchor in anchors {
+        let mut dir = workspace.to_path_buf();
+        let mut best = workspace.to_path_buf();
+        for component in Path::new(anchor).components() {
+            let std::path::Component::Normal(part) = component else {
+                continue;
+            };
+            dir.push(part);
+            if MARKERS.iter().any(|(marker, _)| dir.join(marker).is_file()) {
+                best.clone_from(&dir);
+            }
+        }
+        if !roots.contains(&best) {
+            roots.push(best);
+        }
+    }
+    if roots.is_empty() {
+        roots.push(workspace.to_path_buf());
+    }
+    roots.truncate(MAX_PACKAGE_ROOTS);
+    roots
 }
 
 impl Ecosystem {

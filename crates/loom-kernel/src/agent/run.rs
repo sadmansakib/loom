@@ -384,7 +384,7 @@ impl Agent {
         if self.loop_shaping
             && let Some(diagnostic) = self
                 .diagnostics
-                .check(&self.config.workspace_root, &hard)
+                .check(&self.config.workspace_root, &facts.suspect_files, &hard)
                 .await
         {
             auto_checks += 1;
@@ -869,6 +869,7 @@ impl Agent {
                     // injects the result instead of waiting for the model
                     // to volunteer one. Capped and cooled down in
                     // `auto_check_due`.
+                    let changed = recent_changes(session);
                     if auto_check_due(
                         turn,
                         mutated,
@@ -877,7 +878,7 @@ impl Agent {
                         last_auto_check,
                     ) && let Some(diagnostic) = self
                         .diagnostics
-                        .check(&self.config.workspace_root, &hard)
+                        .check(&self.config.workspace_root, &changed, &hard)
                         .await
                     {
                         auto_checks += 1;
@@ -885,7 +886,7 @@ impl Agent {
                         let text = evidence_message(
                             &format!("after turn {turn}'s edits"),
                             &diagnostic,
-                            &recent_changes(session),
+                            &changed,
                         );
                         self.nudge(session, sink, task_id, text)?;
                     }
