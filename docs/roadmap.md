@@ -42,7 +42,14 @@ improvement.
    less capable models succeed through bounded task shaping, relevant
    evidence, constrained tools, deterministic checks, and useful recovery
    feedback. This improves practical effectiveness, not the model's
-   underlying intelligence.
+   underlying intelligence. **Measured verdict (2026-11-19): the
+   success-rate form of this goal is falsified where measurable** —
+   full-vs-bare medians identical at strong (gpt-6-luna) and nano
+   (nemotron-3.5-lightning) tiers at the N≥5 bar, full loop at
+   1.13–1.9× requests (records in `docs/benchmarks/`). G4 survives
+   in its cost/control form (cheaper or better-instrumented loops);
+   the unmeasured remainder is the long-horizon regime, for which no
+   instrument exists yet.
 5. **G5 — Adapt the workflow to the selected model and task.** No single
    context strategy, task granularity, delegation policy, or verification
    loop is assumed best for every model.
@@ -370,11 +377,11 @@ orchestration — downstream of a strong core.
 ## Current state
 
 ```text
-Current iteration:     2 closed 2026-10-23 (efficiency engineering complete;
-                      item 1's weak-model G4/G5 contrast is the open
-                      measurement); iteration 3 started: scout seam and
-                      multi-model collaboration shipped, economics trigger
-                      parked
+Current iteration:     2 closed 2026-10-23 (efficiency engineering complete);
+                      iteration 3 started: scout seam and multi-model
+                      collaboration shipped, economics trigger parked.
+                      Item 1's G4/G5 contrast closed 2026-11-19: null at
+                      both model tiers; the lift claim is retired
 Language:              Rust (stable), 10 crates, unsafe forbidden
 Shipped providers:     DeepSeek, OpenRouter (free + paid), Anthropic, GLM,
                       NVIDIA (NIM hosted inference), Groq (hosted inference)
@@ -394,10 +401,12 @@ Eval models in use:    DeepSeek `deepseek-flash` on a funded adapter (1M
                       completed 2026-10-23: 90 resolved / 99 completed,
                       $2.1 total, 96.9% cache-read; account balance $1.12
 Primary target:        successful work per model invocation
-Biggest open risk:     G4/G5 weak-model contrast (item 1): the strong-model
-                      N=5 control showed no harness lift, so the claim that
-                      Loom raises a weaker model's success rate is still
-                      unmeasured
+Biggest open risk:     none of the shipped claims is a lift claim anymore —
+                      product value rests on the cockpit surface (shipped,
+                      unmeasured-by-design) and the long-horizon drift
+                      thesis (no instrument exists); funded tails that
+                      remain are cost-side (item 9 routing A/B, item 19
+                      economics)
 ```
 
 ---
@@ -842,10 +851,12 @@ adds four more framing findings and backlog items 26–31 below.
       `main`-branched HEADs, `rust:1` below MSRV, keyring crate not
       musl-safe) — post-11-07 commits the previous sweep never
       exercised. Record:
-      `docs/benchmarks/swebench-n5-contrast-gpt-6-luna.md`. The number this
-     must produce is the G4/G5 headline in `docs/benchmarks/`: the
+      `docs/benchmarks/swebench-n5-contrast-gpt-6-luna.md`. ~~The number
+     this must produce is the G4/G5 headline in `docs/benchmarks/`: the
      claim that Loom raises a weaker model's success rate, which the
-     input model profiles (item 9) also need. ~~Also shipped alongside:
+     input model profiles (item 9) also need.~~ Retired 2026-11-19 by
+     the nano-tier null above: item 1 is closed, and item 9's profiles
+     are re-anchored on cost/efficiency, not lift. ~~Also shipped alongside:
      the deterministic **editor bench** (`editbench`, token-free, PR-Edit
      style) pinning `edit_file` competence across file sizes,
      ambiguity refusal, batch atomicity, and the oversize cap on every
@@ -1041,7 +1052,9 @@ adds four more framing findings and backlog items 26–31 below.
 
 ### Mid term — context and model policy
 
-9. **Model profiles** (G4, G5, G7). A `ModelProfile` beside
+9. **Model profiles** (G5, G7; G4 listed historically — its lift form
+   was retired by the 2026-11-19 null, motivation is now cost and
+   effort efficiency). A `ModelProfile` beside
    `ModelCapabilities`, carried as data: edit format, read window,
    reasoning-effort schedule, tool argument names. Includes a
    **progressive reasoning policy** — high effort for the opening turns
@@ -1513,7 +1526,9 @@ adds four more framing findings and backlog items 26–31 below.
        thresholds still cleared). Model-authored lessons with
        before/after contrast evidence remain open — that authoring loop
        is the Harness² offline half, which wants a funded model to do
-       it honestly.
+       it honestly. Re-anchored 2026-11-19: with G4's lift form
+       retired, lesson authoring targets cost/recovery levers (turns,
+       cache, failed-path repetition), not success-rate lift.
 
     **Harness² input (2026-10-20, arXiv 2610.14224).** Google's
     recursive-harnessing framework is the same thesis with the editing
