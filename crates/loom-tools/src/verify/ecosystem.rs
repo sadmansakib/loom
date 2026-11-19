@@ -21,38 +21,62 @@ pub enum Ecosystem {
     Make,
 }
 
-/// Marker files that identify an ecosystem, in detection-priority order:
-/// the first marker present wins, so a mixed workspace stays
-/// deterministic. Mirrors the facts scanner's `BUILD_SYSTEMS` names.
+/// Marker files that identify an ecosystem. Detection is weighted: the
+/// ecosystem with the most markers present wins, so a Python repo with
+/// `pyproject.toml`, `setup.cfg`, and a stray root `package.json`
+/// resolves to Python instead of losing to a one-file npm overlay.
+/// Ties keep this table's priority order, so single-marker workspaces
+/// detect exactly as before. Mirrors the facts scanner's
+/// `BUILD_SYSTEMS` names.
 const MARKERS: &[(&str, Ecosystem)] = &[
     ("Cargo.toml", Ecosystem::Cargo),
     ("package.json", Ecosystem::Npm),
     ("pyproject.toml", Ecosystem::Python),
     ("setup.py", Ecosystem::Python),
+    ("setup.cfg", Ecosystem::Python),
+    ("requirements.txt", Ecosystem::Python),
+    ("tox.ini", Ecosystem::Python),
     ("go.mod", Ecosystem::Go),
     ("Makefile", Ecosystem::Make),
     ("makefile", Ecosystem::Make),
 ];
 
+/// The weighted best ecosystem among the present markers, filtered by
+/// `eligible`. First-appearance order breaks ties, keeping the
+/// single-marker behavior stable.
+fn best_ecosystem(root: &Path, eligible: impl Fn(Ecosystem) -> bool) -> Option<Ecosystem> {
+    let mut counts: Vec<(Ecosystem, usize)> = Vec::new();
+    for (marker, ecosystem) in MARKERS {
+        if !root.join(marker).is_file() {
+            continue;
+        }
+        if let Some(entry) = counts.iter_mut().find(|(seen, _)| seen == ecosystem) {
+            entry.1 += 1;
+        } else {
+            counts.push((*ecosystem, 1));
+        }
+    }
+    let mut best: Option<(Ecosystem, usize)> = None;
+    for (ecosystem, count) in counts {
+        if eligible(ecosystem) && best.is_none_or(|(_, seen)| count > seen) {
+            best = Some((ecosystem, count));
+        }
+    }
+    best.map(|(ecosystem, _)| ecosystem)
+}
+
 /// Detects the workspace's ecosystem from root marker files.
 #[must_use]
 pub fn detect_ecosystem(root: &Path) -> Option<Ecosystem> {
-    MARKERS
-        .iter()
-        .find(|(marker, _)| root.join(marker).is_file())
-        .map(|(_, ecosystem)| *ecosystem)
+    best_ecosystem(root, |_| true)
 }
 
-/// Detects the first present marker whose ecosystem can run `scope`, so a
+/// Detects the marker-weighted ecosystem that can run `scope`, so a
 /// Python repo with a root `package.json` still gets a compile check
 /// instead of failing on npm's missing check scope.
 #[must_use]
 pub(crate) fn detect_ecosystem_for(root: &Path, scope: Scope) -> Option<Ecosystem> {
-    MARKERS
-        .iter()
-        .filter(|(marker, _)| root.join(marker).is_file())
-        .map(|(_, ecosystem)| *ecosystem)
-        .find(|ecosystem| ecosystem.command(scope).is_ok())
+    best_ecosystem(root, |ecosystem| ecosystem.command(scope).is_ok())
 }
 
 impl Ecosystem {

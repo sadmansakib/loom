@@ -323,6 +323,35 @@ fn scope_aware_detection_skips_ecosystems_without_that_scope() {
     );
 }
 
+#[test]
+fn weighted_detection_prefers_the_majority_ecosystem() {
+    // A Django-style repo: one npm overlay file against several Python
+    // markers. Weighting resolves Python for both scopes, so the test
+    // scope no longer routes to `npm test`.
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("package.json"), "{}\n").expect("write package.json");
+    std::fs::write(dir.path().join("setup.py"), "").expect("write setup.py");
+    std::fs::write(dir.path().join("setup.cfg"), "[metadata]\n").expect("write setup.cfg");
+    std::fs::write(dir.path().join("requirements.txt"), "").expect("write requirements.txt");
+    assert_eq!(detect_ecosystem(dir.path()), Some(Ecosystem::Python));
+    assert_eq!(
+        detect_ecosystem_for(dir.path(), Scope::Check),
+        Some(Ecosystem::Python)
+    );
+    assert_eq!(
+        detect_ecosystem_for(dir.path(), Scope::Test),
+        Some(Ecosystem::Python)
+    );
+}
+
+#[test]
+fn secondary_python_markers_alone_still_detect() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("requirements.txt"), "").expect("write requirements.txt");
+    std::fs::write(dir.path().join("tox.ini"), "").expect("write tox.ini");
+    assert_eq!(detect_ecosystem(dir.path()), Some(Ecosystem::Python));
+}
+
 #[tokio::test]
 async fn missing_program_surfaces_as_execution_error() {
     // An explicit ecosystem skips detection (the root does not exist),
