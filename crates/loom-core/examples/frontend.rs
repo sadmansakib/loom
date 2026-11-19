@@ -71,6 +71,8 @@ fn main() -> anyhow::Result<()> {
         budgets: loom_tools::ToolBudgets::default(),
         prune: None,
         autofix: false,
+        evidence_first: false,
+        evidence_tests: false,
     }))?;
 
     // Observation: one unbounded channel, one printing consumer. A TUI or

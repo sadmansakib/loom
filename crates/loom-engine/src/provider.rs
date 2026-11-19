@@ -435,6 +435,8 @@ pub fn one_shot_provider(
         prune: None,
         // No autofix: the one-shot path never enters a workspace loop.
         autofix: false,
+        evidence_first: false,
+        evidence_tests: false,
     };
     build(&config, api_key)
 }

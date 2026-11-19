@@ -240,6 +240,18 @@ pub struct EngineConfig {
     /// `MachineApplicable` spans only, workspace-confined, snapshotted,
     /// re-run, kept only if the diagnostic count does not increase.
     pub autofix: bool,
+    /// Evidence-first loop: when false (the
+    /// default) the facts block, the registry, and every turn are
+    /// byte-identical to before — the frozen SWE-bench protocol and the
+    /// bare-loop baseline never set it. When set, the facts scan ranks
+    /// task-relevant files into the block, and the loop runs the
+    /// fixed-table check itself before the first turn and after edits no
+    /// verify covers, injecting the result as evidence.
+    pub evidence_first: bool,
+    /// Evidence-first scope: run the test suite instead of the compile
+    /// check. Off by default (compile checks are cheap and catch the
+    /// broken-edit failure mode); ignored unless `evidence_first`.
+    pub evidence_tests: bool,
 }
 
 /// A minimal [`EngineConfig`] for tests that need one without a real
@@ -280,6 +292,9 @@ pub(crate) fn test_config() -> EngineConfig {
         prune: None,
         // Tests construct the default registry; autofix stays opt-in.
         autofix: false,
+        // The frozen baseline never carries evidence-first.
+        evidence_first: false,
+        evidence_tests: false,
     }
 }
 

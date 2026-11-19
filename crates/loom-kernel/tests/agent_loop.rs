@@ -3750,3 +3750,117 @@ async fn approved_write_that_fails_still_records_allowed() {
         "the operator approved; a later tool failure is not a refusal"
     );
 }
+
+/// A mutating tool with no verification effects: the only evidence is the
+/// injected diagnostics source, which is what the test observes.
+struct PlainWriteTool {
+    spec: ToolSpec,
+}
+
+impl Tool for PlainWriteTool {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    fn is_read_only(&self) -> bool {
+        false
+    }
+
+    fn call<'a>(
+        &'a self,
+        _input: Value,
+        _ctx: &'a ToolContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
+        Box::pin(async { Ok(ToolOutput::new("edited src/lib.rs".to_owned())) })
+    }
+}
+
+struct CountingDiagnostics {
+    calls: Arc<Mutex<u32>>,
+}
+
+impl loom_kernel::agent::DiagnosticsSource for CountingDiagnostics {
+    fn check<'a>(
+        &'a self,
+        _workspace: &'a std::path::Path,
+        _cancellation: &'a CancellationToken,
+    ) -> BoxFuture<'a, Option<loom_kernel::agent::Diagnostic>> {
+        *self.calls.lock().unwrap() += 1;
+        Box::pin(async {
+            Some(loom_kernel::agent::Diagnostic {
+                passed: false,
+                summary: "error: boom".to_owned(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn evidence_first_pushes_baseline_and_post_edit_checks() {
+    // Items 41–43: the harness itself runs the check before turn 1 and
+    // again once the cooldown after a mutating turn elapses, pushing both
+    // results into the transcript as loop nudges.
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(Box::new(PlainWriteTool {
+            spec: spec("write"),
+        }))
+        .unwrap();
+    let provider = FakeProvider::new(
+        capabilities(),
+        vec![
+            completed(
+                assistant(
+                    "writing",
+                    StopReason::ToolCalls,
+                    vec![tool_call("call_1", "write", json!({}))],
+                ),
+                usage(10, 3, None),
+            ),
+            completed(
+                assistant(
+                    "writing again",
+                    StopReason::ToolCalls,
+                    vec![tool_call("call_2", "write", json!({}))],
+                ),
+                usage(20, 4, None),
+            ),
+        ],
+    );
+    let calls = Arc::new(Mutex::new(0));
+    let mut session = Session::new(SessionId::new());
+    let (sink, mut receiver) = ChannelEventSink::new();
+    let agent = agent(provider, registry, 2).with_diagnostics(Box::new(CountingDiagnostics {
+        calls: Arc::clone(&calls),
+    }));
+
+    // Turn 2 is the last turn, so the task ends with MaxTurns; the nudges
+    // are already committed by then.
+    let _ = agent
+        .run_task(&mut session, "fix the bug", &sink, &TaskControl::new())
+        .await;
+
+    assert_eq!(
+        *calls.lock().unwrap(),
+        2,
+        "baseline plus one post-edit check"
+    );
+    let mut nudges = Vec::new();
+    while let Ok(event) = receiver.try_recv() {
+        if let EventKind::LoopNudge { text } = event.kind {
+            nudges.push(text);
+        }
+    }
+    assert!(
+        nudges
+            .iter()
+            .any(|text| text.contains("Harness check before any edit: FAILED")),
+        "the baseline result is injected"
+    );
+    assert!(
+        nudges
+            .iter()
+            .any(|text| text.contains("after turn 2's edits")),
+        "the post-edit result is injected"
+    );
+}

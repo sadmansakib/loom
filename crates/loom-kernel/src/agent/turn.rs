@@ -33,10 +33,15 @@ impl Agent {
 
     /// Scans repository facts on the blocking pool (2E, ADR-015): the
     /// scan walks the tree and shells out to git — blocking work, never
-    /// on this async worker.
-    pub(super) async fn scan_facts(&self) -> Result<crate::context::KnownFacts, TaskError> {
+    /// on this async worker. The task text lets an evidence-first source
+    /// rank task-relevant files in the same one-shot snapshot.
+    pub(super) async fn scan_facts(
+        &self,
+        task: &str,
+    ) -> Result<crate::context::KnownFacts, TaskError> {
         let source = Arc::clone(&self.facts);
-        tokio::task::spawn_blocking(move || source.scan())
+        let task = task.to_owned();
+        tokio::task::spawn_blocking(move || source.scan_for(&task))
             .await
             .map_err(|_| TaskError::Internal("facts scan panicked".to_owned()))
     }

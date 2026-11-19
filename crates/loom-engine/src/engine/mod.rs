@@ -10,6 +10,7 @@ mod assembly;
 mod budgets;
 mod config;
 mod error;
+mod evidence;
 mod open;
 mod overrides;
 mod run;

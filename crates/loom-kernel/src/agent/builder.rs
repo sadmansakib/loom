@@ -6,8 +6,8 @@ use super::Agent;
 use super::control::{LEASE_TTL_MILLIS, LeaseGuard, lease_holder_for, lease_owner_id};
 use super::error::persistence;
 use super::{
-    DEFAULT_MAX_TOOL_CONCURRENCY, DEFAULT_MAX_TURNS, DEFAULT_TOOL_TIMEOUT, OutputReservation,
-    RetryPolicy, TaskBudget, TaskError, ToolSurface, TurnBudget,
+    DEFAULT_MAX_TOOL_CONCURRENCY, DEFAULT_MAX_TURNS, DEFAULT_TOOL_TIMEOUT, DiagnosticsSource,
+    NoDiagnostics, OutputReservation, RetryPolicy, TaskBudget, TaskError, ToolSurface, TurnBudget,
 };
 use crate::context::{AgentConfig, ContextCompiler, FactsSource, NoFacts};
 use crate::id::SessionId;
@@ -47,6 +47,7 @@ impl Agent {
             store: None,
             artifacts: None,
             facts: Arc::new(NoFacts),
+            diagnostics: Arc::new(NoDiagnostics),
             cache: Arc::new(Mutex::new(ToolCache::new())),
             loop_shaping: true,
             surface: None,
@@ -144,6 +145,15 @@ impl Agent {
     #[must_use]
     pub fn with_facts_source(mut self, facts: Box<dyn FactsSource>) -> Self {
         self.facts = Arc::from(facts);
+        self
+    }
+
+    /// Attaches a harness check the loop invokes itself (evidence-first):
+    /// once before the first turn and again after edits no verify covers.
+    /// Without a source the loop is byte-identical to before.
+    #[must_use]
+    pub fn with_diagnostics(mut self, diagnostics: Box<dyn DiagnosticsSource>) -> Self {
+        self.diagnostics = Arc::from(diagnostics);
         self
     }
 

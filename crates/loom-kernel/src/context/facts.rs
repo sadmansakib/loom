@@ -178,6 +178,12 @@ pub struct KnownFacts {
     /// (directories carry a trailing `/`, children indented two spaces per
     /// level). Bounded by the scanner; empty when nothing was walked.
     pub tree: Vec<String>,
+    /// Workspace-relative files ranked by overlap with the task text
+    /// (evidence-first localization), most relevant first. Captured with
+    /// the snapshot so the block stays byte-stable; empty unless the
+    /// source opted in.
+    #[serde(default)]
+    pub suspect_files: Vec<String>,
     /// Project instruction file (`AGENTS.md`, falling back to `CLAUDE.md`),
     /// bounded.
     pub instructions: Option<InstructionFile>,
@@ -237,6 +243,7 @@ impl KnownFacts {
             config_files,
             toolchains,
             tree,
+            suspect_files: Vec::new(),
             instructions,
             skills,
             lessons: Vec::new(),
@@ -259,6 +266,7 @@ impl KnownFacts {
             && self.config_files.is_empty()
             && self.toolchains.is_empty()
             && self.tree.is_empty()
+            && self.suspect_files.is_empty()
             && self.instructions.is_none()
             && self.skills.is_empty()
             && self.lessons.is_empty()
@@ -293,6 +301,12 @@ impl KnownFacts {
         );
         render_listed(&mut out, "source dirs", &self.source_dirs, RENDER_LIST_CAP);
         render_listed(&mut out, "test dirs", &self.test_dirs, RENDER_LIST_CAP);
+        render_listed(
+            &mut out,
+            "task-relevant files",
+            &self.suspect_files,
+            RENDER_LIST_CAP,
+        );
         render_listed(
             &mut out,
             "config files",
@@ -448,6 +462,14 @@ fn render_list(items: &[String], cap: usize) -> String {
 pub trait FactsSource: Send + Sync {
     /// Returns one deterministic snapshot of the repository state.
     fn scan(&self) -> KnownFacts;
+
+    /// Returns the snapshot with task-specific evidence folded in.
+    ///
+    /// Sources that localize the task (evidence-first) override this; the
+    /// default ignores the text, so existing sources are unchanged.
+    fn scan_for(&self, _task: &str) -> KnownFacts {
+        self.scan()
+    }
 }
 
 /// A [`FactsSource`] that observes nothing.
@@ -498,6 +520,7 @@ mod tests {
             config_files: vec!["Cargo.toml".into()],
             toolchains: vec!["cargo 1.89.0".into(), "rustc 1.89.0".into()],
             tree: vec!["Cargo.toml".into(), "src/".into(), "  lib.rs".into()],
+            suspect_files: Vec::new(),
             instructions: Some(InstructionFile::new(
                 "AGENTS.md",
                 21,
@@ -518,6 +541,16 @@ mod tests {
     fn empty_facts_render_nothing() {
         assert!(KnownFacts::default().is_empty());
         assert_eq!(KnownFacts::default().render(), "");
+    }
+
+    #[test]
+    fn suspect_files_render_as_task_evidence() {
+        let facts = KnownFacts {
+            suspect_files: vec!["src/query.py".into()],
+            ..KnownFacts::default()
+        };
+        assert!(!facts.is_empty());
+        assert!(facts.render().contains("task-relevant files: src/query.py"));
     }
 
     #[test]

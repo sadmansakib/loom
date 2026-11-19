@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 /// The build system a verification runs for. Variant meanings live in
 /// the command table and the `ecosystem` field docs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Ecosystem {
     /// Cargo workspace or single crate (`cargo test`).
@@ -41,6 +41,18 @@ pub fn detect_ecosystem(root: &Path) -> Option<Ecosystem> {
         .iter()
         .find(|(marker, _)| root.join(marker).is_file())
         .map(|(_, ecosystem)| *ecosystem)
+}
+
+/// Detects the first present marker whose ecosystem can run `scope`, so a
+/// Python repo with a root `package.json` still gets a compile check
+/// instead of failing on npm's missing check scope.
+#[must_use]
+pub(crate) fn detect_ecosystem_for(root: &Path, scope: Scope) -> Option<Ecosystem> {
+    MARKERS
+        .iter()
+        .filter(|(marker, _)| root.join(marker).is_file())
+        .map(|(_, ecosystem)| *ecosystem)
+        .find(|ecosystem| ecosystem.command(scope).is_ok())
 }
 
 impl Ecosystem {

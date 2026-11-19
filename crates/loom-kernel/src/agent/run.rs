@@ -7,6 +7,7 @@ use super::budget::turn_extension_reason;
 use super::continuation::MAX_TOKENS_CONTINUATIONS;
 use super::control::{LEASE_TTL_MILLIS, LeaseGuard, lease_holder_for};
 use super::error::persistence;
+use super::evidence::{auto_check_due, evidence_message};
 use super::feedback::{
     CompletionGate, EditStalls, FailureLedger, GREEN_LOOP_NUDGE_TURNS, late_budget_due,
     recent_changes, zero_progress_due,
@@ -68,7 +69,8 @@ impl Agent {
         //    item carrying tool calls, so the mapped branch is unreachable
         //    here; mapping it keeps the loop panic-free and the failure
         //    honest if it ever became reachable.
-        let user = Item::User { text: input.into() };
+        let text = input.into();
+        let user = Item::User { text: text.clone() };
         if let Some(store) = &self.store {
             store.ensure_session(&session.id).map_err(persistence)?;
             store
@@ -96,6 +98,7 @@ impl Agent {
             .run_turns(
                 session,
                 task_id,
+                &text,
                 sink,
                 control,
                 &mut accounting,
@@ -317,6 +320,7 @@ impl Agent {
         &self,
         session: &mut Session,
         task_id: TaskId,
+        task: &str,
         sink: &dyn EventSink,
         control: &TaskControl,
         accounting: &mut Accounting,
@@ -337,7 +341,7 @@ impl Agent {
         // Repository facts for this task (2E, ADR-015): captured exactly once,
         // before the first compile, so the projected block is byte-stable for
         // the whole task (§8.1.1) and "what changed" never costs a model turn.
-        let facts = self.scan_facts().await?;
+        let facts = self.scan_facts(task).await?;
 
         // Pruning checkpoint for this task's turn loop (ADR-011): the
         // compiler returns a frozen decision set when its trigger fires,
@@ -370,6 +374,23 @@ impl Agent {
         // (§6.5–§6.6); the pause is a turn-boundary decision and never
         // races against I/O.
         let hard = control.hard_token();
+
+        // Evidence-first: before the model spends a
+        // turn orienting, the harness runs the workspace's own check and
+        // pushes the result in. A green baseline also tells the model the
+        // reported failure is behavioral, not a build error.
+        let mut auto_checks: u32 = 0;
+        let mut last_auto_check: u32 = 0;
+        if self.loop_shaping
+            && let Some(diagnostic) = self
+                .diagnostics
+                .check(&self.config.workspace_root, &hard)
+                .await
+        {
+            auto_checks += 1;
+            let text = evidence_message("before any edit", &diagnostic, &[]);
+            self.nudge(session, sink, task_id, text)?;
+        }
 
         // Zero-progress nudge state (item 1.3): consecutive turns without
         // a successful mutating call, and whether this stall was nudged.
@@ -841,6 +862,31 @@ impl Agent {
                     // commit: transcript order stays assistant-then-
                     // nudge, and the next model request sees it.
                     if let Some(text) = failed_call_nudge.take() {
+                        self.nudge(session, sink, task_id, text)?;
+                    }
+                    // Evidence-first: files changed and no green verify
+                    // covers them, so the harness runs the check and
+                    // injects the result instead of waiting for the model
+                    // to volunteer one. Capped and cooled down in
+                    // `auto_check_due`.
+                    if auto_check_due(
+                        turn,
+                        mutated,
+                        completion.verified_at == Some(completion.mutations),
+                        auto_checks,
+                        last_auto_check,
+                    ) && let Some(diagnostic) = self
+                        .diagnostics
+                        .check(&self.config.workspace_root, &hard)
+                        .await
+                    {
+                        auto_checks += 1;
+                        last_auto_check = turn;
+                        let text = evidence_message(
+                            &format!("after turn {turn}'s edits"),
+                            &diagnostic,
+                            &recent_changes(session),
+                        );
                         self.nudge(session, sink, task_id, text)?;
                     }
                     if mutated {

@@ -319,6 +319,7 @@ impl Engine {
                         .filter(|_| config.skills && !overrides.bare_loop),
                 )
                 .with_lessons(config.lessons && !overrides.bare_loop)
+                .with_evidence(config.evidence_first && !overrides.bare_loop)
                 .with_mcp_menu(if read_only { None } else { mcp.menu.clone() })
                 .with_lsp_menu(if read_only { None } else { lsp.menu.clone() })
         });
@@ -429,6 +430,16 @@ impl Engine {
             .with_loop_shaping(!overrides.bare_loop);
         if let Some(facts) = facts {
             agent = agent.with_facts_source(Box::new(facts));
+        }
+        // Evidence-first: the loop runs the fixed
+        // table check itself. A read-only run never executes a build, and
+        // the bare-loop baseline stays a baseline.
+        if config.evidence_first && !overrides.bare_loop && !config.read_only {
+            agent = agent.with_diagnostics(Box::new(super::evidence::RepositoryDiagnostics::new(
+                policy.clone(),
+                config.budgets,
+                config.evidence_tests,
+            )));
         }
         // The deferred MCP surface has no per-tool read-only filter, so a
         // read-only run must not attach it: a queued mutating tool would

@@ -1,3 +1,4 @@
+use super::ecosystem::detect_ecosystem_for;
 use super::render::status_from_content;
 use super::tool::VerifyInput;
 use super::*;
@@ -303,6 +304,23 @@ fn detection_follows_marker_priority_and_requires_a_marker() {
 
     let bare = tempfile::tempdir().expect("bare tempdir");
     assert_eq!(detect_ecosystem(bare.path()), None);
+}
+
+#[test]
+fn scope_aware_detection_skips_ecosystems_without_that_scope() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("package.json"), "{}\n").expect("write package.json");
+    std::fs::write(dir.path().join("setup.py"), "").expect("write setup.py");
+    assert_eq!(detect_ecosystem(dir.path()), Some(Ecosystem::Npm));
+    // npm has no check scope, so the Python marker takes over for Check.
+    assert_eq!(
+        detect_ecosystem_for(dir.path(), Scope::Check),
+        Some(Ecosystem::Python)
+    );
+    assert_eq!(
+        detect_ecosystem_for(dir.path(), Scope::Test),
+        Some(Ecosystem::Npm)
+    );
 }
 
 #[tokio::test]

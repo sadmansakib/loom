@@ -350,6 +350,8 @@ fn default_config(
         budgets: ToolBudgets::default(),
         prune: Some(PruneConfig::default()),
         autofix: false,
+        evidence_first: false,
+        evidence_tests: false,
     })
 }
 

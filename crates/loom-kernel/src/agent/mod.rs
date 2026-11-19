@@ -33,6 +33,7 @@ mod builder;
 mod continuation;
 mod control;
 mod error;
+mod evidence;
 mod execute;
 mod feedback;
 mod run;
@@ -48,6 +49,9 @@ pub use budget::{
 };
 pub use control::TaskControl;
 pub use error::TaskError;
+pub use evidence::{
+    AUTO_CHECK_CAP, AUTO_CHECK_COOLDOWN_TURNS, Diagnostic, DiagnosticsSource, NoDiagnostics,
+};
 pub use feedback::{
     EDIT_STALL_TURNS, FAILED_CALL_TURNS_LIMIT, FAILED_CALL_TURNS_NUDGE,
     MALFORMED_ARGUMENT_TURNS_LIMIT, ZERO_PROGRESS_TURNS,
@@ -87,6 +91,10 @@ pub struct Agent {
     store: Option<Box<dyn SessionStore>>,
     artifacts: Option<Arc<dyn ArtifactStore>>,
     facts: Arc<dyn FactsSource>,
+    /// Harness-invoked repository checks (evidence-first loop). Default
+    /// [`NoDiagnostics`]: the loop never runs a check unless the engine
+    /// attaches a source, so the baseline is unchanged.
+    diagnostics: Arc<dyn DiagnosticsSource>,
     cache: Arc<Mutex<ToolCache>>,
     /// Whether the loop's evidence-shaped feedback is active (roadmap
     /// item 1's bare-loop arm turns it off): the completion-gate

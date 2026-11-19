@@ -354,6 +354,17 @@ pub struct RunFlags {
     #[arg(long)]
     pub autofix: bool,
 
+    /// Evidence-first loop: rank task-relevant files into the facts
+    /// block, run the project's compile check before the first turn and
+    /// after edits no verify covers, and inject the result.
+    #[arg(long, env = "LOOM_EVIDENCE_FIRST")]
+    pub evidence_first: bool,
+
+    /// Evidence-first scope: run the test suite instead of the compile
+    /// check (ignored without `--evidence-first`).
+    #[arg(long, env = "LOOM_EVIDENCE_TESTS")]
+    pub evidence_tests: bool,
+
     /// Parallel rollouts (roadmap item 21): run the task on N isolated
     /// git worktrees concurrently, select one rollout deterministically
     /// (completion, then fewest failure markers, then fewest turns), and

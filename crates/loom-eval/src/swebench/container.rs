@@ -108,7 +108,7 @@ EOF
 # re-sandboxes every command and each exec dies on a missing bwrap.
 /loom/loom trust /testbed
 git -C /testbed for-each-ref --format='%(refname)' | grep -v '^HEAD$' | grep -v '^refs/heads/master$' | while read -r ref; do branch=$(git -C /testbed symbolic-ref -q HEAD || true); [ "$ref" = "$branch" ] && continue; git -C /testbed update-ref -d "$ref" 2>/dev/null || true; done; git -C /testbed reflog expire --expire=now --all 2>/dev/null || true; git -C /testbed gc --prune=now --quiet 2>/dev/null || true
-if [ -n "${LOOM_BASE_URL:-}" ]; then set -- --base-url "$LOOM_BASE_URL"; else set --; fi; timeout "$LOOM_TIMEOUT_SECS" /loom/loom run --json --no-save --provider "$LOOM_PROVIDER" --model "$LOOM_MODEL" "$@" --max-turns "$LOOM_MAX_TURNS" --workspace /testbed "$(cat /prompt.txt)" > /out/run.json 2> /out/run.err; status=$?; rm -rf /testbed/.loom; cd /testbed && git add -A && git diff --cached > /out/patch.diff 2> /out/patch.err; exit $status"#;
+if [ -n "${LOOM_BASE_URL:-}" ]; then set -- --base-url "$LOOM_BASE_URL"; else set --; fi; if [ -n "${LOOM_SCOUT:-}" ]; then set -- "$@" --scout "$LOOM_SCOUT" --scout-model "$LOOM_SCOUT_MODEL"; fi; if [ -n "${LOOM_BEST_OF:-}" ]; then set -- "$@" --best-of "$LOOM_BEST_OF"; fi; if [ -n "${LOOM_BEST_OF_PREFIX_TURNS:-}" ]; then set -- "$@" --best-of-prefix-turns "$LOOM_BEST_OF_PREFIX_TURNS"; fi; if [ -n "${LOOM_BEST_OF_NO_VERIFY:-}" ]; then set -- "$@" --best-of-no-verify; fi; timeout "$LOOM_TIMEOUT_SECS" /loom/loom run --json --no-save --provider "$LOOM_PROVIDER" --model "$LOOM_MODEL" "$@" --max-turns "$LOOM_MAX_TURNS" --workspace /testbed "$(cat /prompt.txt)" > /out/run.json 2> /out/run.err; status=$?; rm -rf /testbed/.loom; cd /testbed && git add -A && git diff --cached > /out/patch.diff 2> /out/patch.err; exit $status"#;
 
 /// Which agent the container runs. `Loom` is the product under test;
 /// `Mini` swaps in mini-swe-agent — the published 100-line bash-only
@@ -469,6 +469,13 @@ fn docker_argv_mounts_and_env_without_a_shell() {
     // unset); a gateway spec below asserts the assignment appears.
     assert!(!joined.contains("-e\nLOOM_BASE_URL="));
     assert!(CONTAINER_SCRIPT.contains("set -- --base-url \"$LOOM_BASE_URL\""));
+    // Items 19/28: scout and fleet flags ride env into the frozen
+    // script's accumulated argv.
+    assert!(CONTAINER_SCRIPT.contains("--scout \"$LOOM_SCOUT\""));
+    assert!(CONTAINER_SCRIPT.contains("--scout-model \"$LOOM_SCOUT_MODEL\""));
+    assert!(CONTAINER_SCRIPT.contains("--best-of \"$LOOM_BEST_OF\""));
+    assert!(CONTAINER_SCRIPT.contains("--best-of-prefix-turns \"$LOOM_BEST_OF_PREFIX_TURNS\""));
+    assert!(CONTAINER_SCRIPT.contains("--best-of-no-verify"));
 
     let gateway = ContainerSpec {
         agent: AgentKind::Loom,

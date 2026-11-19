@@ -87,6 +87,8 @@ pub(crate) fn compose_scout(
         // No autofix: the scout child is read-only (verify is filtered
         // out), and the one-shot path never enters a workspace loop.
         autofix: false,
+        evidence_first: false,
+        evidence_tests: false,
     };
     // Credential resolution mirrors the parent's (§18.3) — the scout
     // may live on a different provider with its own secret.

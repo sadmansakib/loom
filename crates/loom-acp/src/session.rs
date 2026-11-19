@@ -130,6 +130,8 @@ pub(crate) fn engine_config(
         budgets: loom_core::tools::ToolBudgets::default(),
         prune: None,
         autofix: false,
+        evidence_first: false,
+        evidence_tests: false,
     }
 }
 

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use loom_kernel::context::{FactsSource, KnownFacts};
 
 use super::index::{scan_lessons, scan_skills};
+use super::localize::localize;
 use super::scan::scan;
 
 /// A [`FactsSource`] that scans the filesystem and git.
@@ -17,6 +18,7 @@ pub struct FsFactsSource {
     skills: bool,
     native_skills_dir: Option<PathBuf>,
     lessons: bool,
+    evidence: bool,
     mcp_menu: Option<String>,
     lsp_menu: Option<String>,
 }
@@ -30,6 +32,7 @@ impl FsFactsSource {
             skills: false,
             native_skills_dir: None,
             lessons: false,
+            evidence: false,
             mcp_menu: None,
             lsp_menu: None,
         }
@@ -63,6 +66,16 @@ impl FsFactsSource {
     #[must_use]
     pub fn with_lessons(mut self, enabled: bool) -> Self {
         self.lessons = enabled;
+        self
+    }
+
+    /// Ranks task-relevant files into the facts block (evidence-first).
+    ///
+    /// Off by default: the ranking needs the task text, so only
+    /// `scan_for` fills it in; a default run's facts block is unchanged.
+    #[must_use]
+    pub fn with_evidence(mut self, enabled: bool) -> Self {
+        self.evidence = enabled;
         self
     }
 
@@ -100,6 +113,14 @@ impl FactsSource for FsFactsSource {
         }
         facts.mcp_menu.clone_from(&self.mcp_menu);
         facts.lsp_menu.clone_from(&self.lsp_menu);
+        facts
+    }
+
+    fn scan_for(&self, task: &str) -> KnownFacts {
+        let mut facts = self.scan();
+        if self.evidence {
+            facts.suspect_files = localize(&self.root, task);
+        }
         facts
     }
 }

@@ -597,6 +597,8 @@ pub(crate) fn engine_config_from(
         budgets,
         prune: Some(prune),
         autofix: flags.autofix,
+        evidence_first: flags.evidence_first,
+        evidence_tests: flags.evidence_tests,
     };
     Ok((config, overrides))
 }

@@ -15,9 +15,11 @@
 mod consts;
 mod git;
 mod index;
+mod localize;
 mod scan;
 mod source;
 
+pub use localize::localize;
 pub use scan::scan;
 pub use source::FsFactsSource;
 

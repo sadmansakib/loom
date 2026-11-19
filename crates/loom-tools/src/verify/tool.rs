@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use super::ecosystem::{Ecosystem, Scope, detect_ecosystem};
+use super::ecosystem::{Ecosystem, Scope, detect_ecosystem, detect_ecosystem_for};
 use super::render::{render, status_from_content};
 
 /// The `verify` tool.
@@ -135,6 +135,40 @@ impl VerifyTool {
             .await
             .ok()?;
         status_from_content(&output.content)
+    }
+
+    /// Runs the fixed-table check or test once and returns the verdict
+    /// plus the tool-rendered output (evidence-first loop: the harness,
+    /// not the model, fetches the workspace's current evidence).
+    ///
+    /// `None` = no evidence, with the same semantics as
+    /// [`Self::suite_verdict`].
+    pub async fn diagnose(
+        &self,
+        root: &Path,
+        cancellation: &CancellationToken,
+        tests: bool,
+    ) -> Option<(bool, String)> {
+        let scope = if tests { Scope::Test } else { Scope::Check };
+        let ecosystem = detect_ecosystem_for(root, scope)?;
+        let ctx = ToolContext::new(
+            root.to_path_buf(),
+            cancellation.clone(),
+            Duration::from_secs(600),
+        );
+        let output = self
+            .call(
+                serde_json::json!({
+                    "scope": if tests { "test" } else { "check" },
+                    // Explicit so the tool does not re-detect npm for check.
+                    "ecosystem": ecosystem,
+                }),
+                &ctx,
+            )
+            .await
+            .ok()?;
+        let passed = status_from_content(&output.content)?;
+        Some((passed, output.content))
     }
 }
 

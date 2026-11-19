@@ -33,6 +33,9 @@ use loom_eval::swebench::{
     run_outcome, run_usage, select_instances, testbed_image,
 };
 
+// A sweep CLI accumulates one flag per arm; grouping them into an enum
+// per arm would make the match arms heavier, not clearer.
+#[allow(clippy::struct_excessive_bools)]
 struct Args {
     instances: Vec<String>,
     repos: Vec<String>,
@@ -72,6 +75,28 @@ struct Args {
     /// A/B passes the one tool its arm removes, and both arms run the
     /// same binary digest.
     deny_tool: Vec<String>,
+    /// Scout child (roadmap item 19), forwarded as `LOOM_SCOUT` /
+    /// `LOOM_SCOUT_MODEL` and appended to the in-container argv. The
+    /// scout provider's key env must resolve inside the container —
+    /// use the parent's provider to share its forwarded key.
+    scout: Option<String>,
+    scout_model: Option<String>,
+    /// Best-of-N fleet (roadmap items 21/24/28), forwarded as
+    /// `LOOM_BEST_OF` / `LOOM_BEST_OF_PREFIX_TURNS` /
+    /// `LOOM_BEST_OF_NO_VERIFY`; the fleet applies the winning patch to
+    /// /testbed, so the git-diff extraction is unchanged.
+    best_of: Option<usize>,
+    best_of_prefix_turns: Option<u32>,
+    best_of_no_verify: bool,
+    /// Dynamic turn budget (roadmap item 26) as
+    /// initial:extension:max-extensions, forwarded as the LOOM_* envs
+    /// the binary already reads.
+    turn_budget: Option<(u16, u16, u16)>,
+    /// Evidence-first loop, forwarded as
+    /// `LOOM_EVIDENCE_FIRST` / `LOOM_EVIDENCE_TESTS`. The in-container CLI
+    /// reads them through clap env, so the frozen script is unchanged.
+    evidence_first: bool,
+    evidence_tests: bool,
 }
 
 fn usage() -> ! {
@@ -126,6 +151,24 @@ fn usage() -> ! {
   --reasoning-open-turns <n>
                        opening turns at high effort under progressive
                        (default $LOOM_EVAL_REASONING_OPEN_TURNS or 2)
+  --scout <provider>    read-only scout child (roadmap item 19); requires --scout-model;
+                        forwarded as LOOM_SCOUT/LOOM_SCOUT_MODEL into the container
+  --scout-model <model> model for --scout
+  --best-of <n>         in-container fleet rollouts (roadmap items 21/24/28); the
+                        winning patch is applied to /testbed before extraction
+  --best-of-prefix-turns <n>
+                        shared exploratory prefix turns forked into every child
+                        (item 28); requires --best-of
+  --best-of-no-verify   skip the execution-based selection filter (item 29; on by default)
+  --turn-budget <i:e:x> dynamic turn budget (roadmap item 26): initial, extension,
+                        max extensions — forwarded as LOOM_INITIAL_TURNS,
+                        LOOM_EXTENSION_TURNS, LOOM_MAX_TURN_EXTENSIONS
+  --evidence-first      evidence-first loop: rank task-relevant
+                        files into the facts block and run the fixed-table check
+                        before turn 1 and after uncovered edits, forwarding
+                        LOOM_EVIDENCE_FIRST=1 (the CLI reads it via clap env)
+  --evidence-tests      evidence-first scope: run tests instead of the compile
+                        check (ignored without --evidence-first)
 
 Knobs mirror the environment forms: LOOM_EVAL_SWEBENCH_INSTANCES,
 LOOM_EVAL_SWEBENCH_REPOS, LOOM_EVAL_PROVIDER, LOOM_EVAL_MODEL,
@@ -140,6 +183,51 @@ or the provider's env var (e.g. DEEPSEEK_API_KEY). Named providers
 // Returns the parsed args plus any `loom provider add --header` pairs
 // recorded for the chosen provider: main() forwards them into every
 // eval container as `LOOM_HEADERS` alongside the correlation headers.
+/// The provenance echo of the feature envs a sweep forwards beyond
+/// the standard set — the report-side identity of items 19/26/28 arms.
+fn feature_env_names(args: &Args) -> Vec<String> {
+    let mut envs = Vec::new();
+    if let (Some(scout), Some(model)) = (&args.scout, &args.scout_model) {
+        envs.push(format!("LOOM_SCOUT={scout}"));
+        envs.push(format!("LOOM_SCOUT_MODEL={model}"));
+    }
+    if let Some(best_of) = args.best_of {
+        envs.push(format!("LOOM_BEST_OF={best_of}"));
+        if let Some(prefix) = args.best_of_prefix_turns {
+            envs.push(format!("LOOM_BEST_OF_PREFIX_TURNS={prefix}"));
+        }
+        if args.best_of_no_verify {
+            envs.push("LOOM_BEST_OF_NO_VERIFY=1".to_owned());
+        }
+    }
+    if let Some((initial, extension, max_extensions)) = args.turn_budget {
+        envs.push(format!("LOOM_INITIAL_TURNS={initial}"));
+        envs.push(format!("LOOM_EXTENSION_TURNS={extension}"));
+        envs.push(format!("LOOM_MAX_TURN_EXTENSIONS={max_extensions}"));
+    }
+    if args.evidence_first {
+        envs.push("LOOM_EVIDENCE_FIRST=1".to_owned());
+        if args.evidence_tests {
+            envs.push("LOOM_EVIDENCE_TESTS=1".to_owned());
+        }
+    }
+    envs
+}
+
+/// Parses `initial:extension:max` for --turn-budget (roadmap item 26).
+/// Zero components are allowed where the binary treats them that way;
+/// the parse gate rejects a malformed triple.
+fn parse_turn_budget(text: &str) -> Option<(u16, u16, u16)> {
+    let mut parts = text.split(':');
+    let initial = parts.next()?.parse().ok()?;
+    let extension = parts.next()?.parse().ok()?;
+    let max_extensions = parts.next()?.parse().ok()?;
+    parts
+        .next()
+        .is_none()
+        .then_some((initial, extension, max_extensions))
+}
+
 #[allow(clippy::too_many_lines)] // one exhaustive flag list; each arm is a single assignment
 fn parse_args() -> (Args, Vec<(String, String)>) {
     let mut args = Args {
@@ -173,6 +261,23 @@ fn parse_args() -> (Args, Vec<(String, String)>) {
             .and_then(|value| value.parse().ok())
             .unwrap_or(2),
         deny_tool: csv(&std::env::var("LOOM_EVAL_DENY_TOOLS").unwrap_or_default()),
+        scout: std::env::var("LOOM_EVAL_SCOUT").ok(),
+        scout_model: std::env::var("LOOM_EVAL_SCOUT_MODEL").ok(),
+        best_of: std::env::var("LOOM_EVAL_BEST_OF")
+            .ok()
+            .and_then(|value| value.parse().ok()),
+        best_of_prefix_turns: std::env::var("LOOM_EVAL_BEST_OF_PREFIX_TURNS")
+            .ok()
+            .and_then(|value| value.parse().ok()),
+        best_of_no_verify: std::env::var("LOOM_EVAL_BEST_OF_NO_VERIFY")
+            .is_ok_and(|value| !value.is_empty()),
+        turn_budget: std::env::var("LOOM_EVAL_TURN_BUDGET")
+            .ok()
+            .and_then(|value| parse_turn_budget(&value)),
+        evidence_first: std::env::var("LOOM_EVAL_EVIDENCE_FIRST")
+            .is_ok_and(|value| !value.is_empty()),
+        evidence_tests: std::env::var("LOOM_EVAL_EVIDENCE_TESTS")
+            .is_ok_and(|value| !value.is_empty()),
     };
     let mut raw = std::env::args().skip(1);
     while let Some(flag) = raw.next() {
@@ -202,6 +307,16 @@ fn parse_args() -> (Args, Vec<(String, String)>) {
                 args.reasoning_open_turns = value().parse().unwrap_or_else(|_| usage());
             }
             "--deny-tool" => args.deny_tool.extend(csv(&value())),
+            "--scout" => args.scout = Some(value()),
+            "--scout-model" => args.scout_model = Some(value()),
+            "--best-of" => args.best_of = Some(value().parse().unwrap_or_else(|_| usage())),
+            "--best-of-prefix-turns" => {
+                args.best_of_prefix_turns = Some(value().parse().unwrap_or_else(|_| usage()));
+            }
+            "--best-of-no-verify" => args.best_of_no_verify = true,
+            "--turn-budget" => args.turn_budget = parse_turn_budget(&value()),
+            "--evidence-first" => args.evidence_first = true,
+            "--evidence-tests" => args.evidence_tests = true,
             _ => usage(), // covers `--help`/`-h` too
         }
     }
@@ -231,6 +346,25 @@ fn parse_args() -> (Args, Vec<(String, String)>) {
     }
     if args.reasoning_open_turns == 0 {
         eprintln!("--reasoning-open-turns must be positive");
+        std::process::exit(2);
+    }
+    if args.scout.is_some() != args.scout_model.is_some() {
+        eprintln!("--scout and --scout-model must be passed together");
+        std::process::exit(2);
+    }
+    if args.best_of.is_some_and(|n| n == 0) {
+        eprintln!("--best-of must be positive");
+        std::process::exit(2);
+    }
+    if args.best_of.is_none() && args.best_of_prefix_turns.is_some() {
+        eprintln!("--best-of-prefix-turns requires --best-of");
+        std::process::exit(2);
+    }
+    if args
+        .turn_budget
+        .is_some_and(|(_, extension, _)| extension == 0)
+    {
+        eprintln!("--turn-budget extension must be positive");
         std::process::exit(2);
     }
     // A named provider (`loom provider add`) already recorded its
@@ -551,6 +685,7 @@ fn main() {
         swebench::sweep_provenance(loom_bin.as_deref(), agent, &args.reasoning_schedule)
             .unwrap_or_else(|error| panic!("hashing the staged loom binary: {error}"));
     provenance.denied_tools.clone_from(&args.deny_tool);
+    provenance.feature_envs = feature_env_names(&args);
     for entry in std::fs::read_dir(&base).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "json")
@@ -658,6 +793,38 @@ fn main() {
                 }
                 if !args.deny_tool.is_empty() {
                     extra_env.push(("LOOM_DENY_TOOLS".to_owned(), args.deny_tool.join(",")));
+                }
+                // Roadmap items 19/26/28: the knobs ride env, not the
+                // frozen script — same pattern as the effort schedule.
+                if let (Some(scout), Some(scout_model)) = (&args.scout, &args.scout_model) {
+                    extra_env.push(("LOOM_SCOUT".to_owned(), scout.clone()));
+                    extra_env.push(("LOOM_SCOUT_MODEL".to_owned(), scout_model.clone()));
+                }
+                if let Some(best_of) = args.best_of {
+                    extra_env.push(("LOOM_BEST_OF".to_owned(), best_of.to_string()));
+                    if let Some(prefix) = args.best_of_prefix_turns {
+                        extra_env
+                            .push(("LOOM_BEST_OF_PREFIX_TURNS".to_owned(), prefix.to_string()));
+                    }
+                    if args.best_of_no_verify {
+                        extra_env.push(("LOOM_BEST_OF_NO_VERIFY".to_owned(), "1".to_owned()));
+                    }
+                }
+                if let Some((initial, extension, max_extensions)) = args.turn_budget {
+                    extra_env.push(("LOOM_INITIAL_TURNS".to_owned(), initial.to_string()));
+                    extra_env.push(("LOOM_EXTENSION_TURNS".to_owned(), extension.to_string()));
+                    extra_env.push((
+                        "LOOM_MAX_TURN_EXTENSIONS".to_owned(),
+                        max_extensions.to_string(),
+                    ));
+                }
+                // Evidence-first: clap env on the in-container
+                // CLI, so the frozen script stays untouched.
+                if args.evidence_first {
+                    extra_env.push(("LOOM_EVIDENCE_FIRST".to_owned(), "1".to_owned()));
+                    if args.evidence_tests {
+                        extra_env.push(("LOOM_EVIDENCE_TESTS".to_owned(), "1".to_owned()));
+                    }
                 }
                 let spec = ContainerSpec {
                     agent,
@@ -810,6 +977,7 @@ fn main() {
         "runner_version": provenance.runner_version,
         "reasoning_schedule": provenance.reasoning_schedule,
         "denied_tools": provenance.denied_tools,
+        "feature_envs": provenance.feature_envs,
     });
     if let Some(weak) = &suite_audit_block {
         provenance_json["suite_audit"] =

@@ -43,6 +43,10 @@ pub struct SweepProvenance {
     /// arm removed, so the contrast says which arm is which without
     /// re-reading the command line.
     pub denied_tools: Vec<String>,
+    /// Feature envs forwarded beyond the standard set (scout,
+    /// best-of fleet, turn budget) as `K=V` strings, so an arm is
+    /// identifiable from the report alone.
+    pub feature_envs: Vec<String>,
 }
 
 /// sha256 of `bytes` as lowercase hex.
@@ -87,6 +91,7 @@ pub fn sweep_provenance(
         runner_version: env!("CARGO_PKG_VERSION"),
         reasoning_schedule: reasoning_schedule.to_owned(),
         denied_tools: Vec::new(),
+        feature_envs: Vec::new(),
     })
 }
 

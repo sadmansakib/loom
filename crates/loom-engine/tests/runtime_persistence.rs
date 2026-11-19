@@ -131,6 +131,8 @@ fn config(workspace: std::path::PathBuf, db_path: std::path::PathBuf) -> EngineC
         budgets: ToolBudgets::default(),
         prune: Some(PruneConfig::default()),
         autofix: false,
+        evidence_first: false,
+        evidence_tests: false,
     }
 }
 
