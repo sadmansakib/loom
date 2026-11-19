@@ -66,3 +66,18 @@ clean solves: full 0/5 median, bare 1/5. Direction unchanged.
   were post-2026-11-07 commits the previous sweep never exercised;
   they are fixed with tests, but they voided nothing retroactively —
   the 11-07 runs predate them.
+
+## Mechanism (post-hoc, from run streams)
+
+Turn-cap analysis over all 50 run streams: full hit the 100-turn
+ceiling in 21/25 runs (avg 93 turns), bare in 15/25 (avg 82); patches
+were produced in 25/25 runs both arms. So the nano model fails by
+*wandering to the cap with a wrong patch on disk*, not by quitting
+early — the failure mode loop shaping treats (early quit, context
+loss) barely occurs, and persistence cannot correct wrong
+localization. Combined with the suite's bimodality (instances at 0/5
+or 5/5 in both arms for both vehicles), a lift had essentially no
+band to appear in. Any future loop-lift measurement must pick
+instances from the vehicle's marginal band (bare pilot score 1-4/5),
+or it measures nothing.
+
