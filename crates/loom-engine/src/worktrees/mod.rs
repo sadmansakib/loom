@@ -581,7 +581,10 @@ mod tests {
         )
         .await
         .unwrap();
-        best_of_n::seed_workspace_manifests(base.path(), worktree.path()).await;
+        // The base tempdir carries no operator pin, so seeding must copy
+        // without minting trust; the pin-carrying path is covered in
+        // loom-tools (`seeding_a_worktree_carries_the_base_pin`).
+        best_of_n::seed_workspace_manifests(base.path(), worktree.path());
         let seeded = tokio::fs::read_to_string(worktree.path().join(".loom/commands.toml"))
             .await
             .unwrap();

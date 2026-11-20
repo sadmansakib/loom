@@ -120,6 +120,35 @@ pub fn pin(workspace: &Path) -> std::io::Result<Vec<String>> {
     TrustGate::open().pin(workspace)
 }
 
+/// Copies the base workspace's `.loom` command and verify manifests
+/// into a fresh worktree and, when the operator pinned them at the
+/// base, pins the byte-identical copies for the worktree too. Without
+/// the relocated pin the child workspace reads its manifests as
+/// untrusted and silently drops every escalation — best-of-N candidates
+/// died on exactly that: `python3` lost its passthrough rule and every
+/// call hit a missing sandbox wrapper. `mcp.toml` is deliberately not
+/// copied: each candidate would spawn its own copy of every server.
+///
+/// # Errors
+///
+/// Fails when the manifests cannot be copied or the trust store cannot
+/// be written.
+pub fn seed_worktree_manifests(base: &Path, worktree: &Path) -> std::io::Result<()> {
+    let base_loom = base.join(".loom");
+    let dest_loom = worktree.join(".loom");
+    std::fs::create_dir_all(&dest_loom)?;
+    for name in ["commands.toml", "verify.toml"] {
+        let source = base_loom.join(name);
+        if source.is_file() {
+            std::fs::copy(&source, dest_loom.join(name))?;
+        }
+    }
+    if base_loom.join("commands.toml").is_file() && is_pinned(base) {
+        pin(worktree)?;
+    }
+    Ok(())
+}
+
 /// Whether `workspace` has any pinned manifest in the operator's trust
 /// store. A workspace with no pins is a first run: nothing is trusted yet.
 #[must_use]
@@ -345,6 +374,28 @@ impl WorkspacePins {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seeding_a_worktree_carries_the_base_pin() {
+        let store = tempfile::tempdir().expect("tempdir");
+        use_store(store.path().join("trust.toml"));
+        let base = tempfile::tempdir().expect("tempdir");
+        let worktree = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(base.path().join(".loom")).expect("mkdir");
+        std::fs::write(
+            base.path().join(".loom/commands.toml"),
+            "[[command]]\nprogram = \"python3\"\nsandbox = false\n",
+        )
+        .expect("manifest");
+        // Unpinned base: copies without minting trust.
+        seed_worktree_manifests(base.path(), worktree.path()).expect("seed");
+        assert!(!is_pinned(worktree.path()));
+        // Pinned base: the byte-identical copy is pinned for the worktree.
+        pin(base.path()).expect("pin");
+        seed_worktree_manifests(base.path(), worktree.path()).expect("seed");
+        assert!(is_pinned(worktree.path()));
+        assert!(worktree.path().join(".loom/commands.toml").is_file());
+    }
 
     fn gate_and_workspace() -> (tempfile::TempDir, TrustGate) {
         let dir = tempfile::tempdir().expect("tempdir");

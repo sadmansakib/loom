@@ -15,21 +15,17 @@ use super::select::{rank_key, run_selection_suites, winner_index};
 /// Removes the worktrees' registrations and directories. Best-effort:
 /// cleanup failures do not fail the report; the caller can re-prune.
 /// Copies the base workspace's opt-in `.loom` manifests (`commands.toml`,
-/// `verify.toml`) into a fresh worktree. Best-effort: absent manifests
-/// stay absent, and `capture_patch` deletes `.loom` before diffing so
-/// the copies never leak into patches.
-pub(super) async fn seed_workspace_manifests(base: &Path, worktree: &Path) {
-    let dest_dir = worktree.join(".loom");
-    if tokio::fs::create_dir_all(&dest_dir).await.is_err() {
-        return;
-    }
-    for name in ["commands.toml", "verify.toml"] {
-        let source = base.join(".loom").join(name);
-        if tokio::fs::try_exists(&source).await.unwrap_or(false)
-            && tokio::fs::copy(&source, dest_dir.join(name)).await.is_err()
-        {
-            return;
-        }
+/// `verify.toml`) into a fresh worktree, carrying the operator's trust pin
+/// so the child's escalations survive the relocation. Best-effort: absent
+/// manifests stay absent, and `capture_patch` deletes `.loom` before
+/// diffing so the copies never leak into patches.
+pub(super) fn seed_workspace_manifests(base: &Path, worktree: &Path) {
+    if let Err(err) = loom_tools::trust::seed_worktree_manifests(base, worktree) {
+        tracing::warn!(
+            worktree = %worktree.display(),
+            %err,
+            "seeding worktree manifests failed; the child keeps the fallback policy"
+        );
     }
 }
 
@@ -145,7 +141,7 @@ pub async fn best_of_n(
         // (python3, npm…) get no passthrough rule and die on the
         // sandbox wrapper in environments without one (eval
         // containers), killing best-of candidates en masse.
-        seed_workspace_manifests(&config.workspace, &dir).await;
+        seed_workspace_manifests(&config.workspace, &dir);
         worktrees.push(dir);
     }
     // Item 28: optionally fork every rollout from one shared exploratory
