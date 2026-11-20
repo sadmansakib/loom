@@ -567,4 +567,25 @@ mod tests {
         ];
         assert_eq!(winner_index(&ties), Some(0), "index breaks full ties");
     }
+
+    #[tokio::test]
+    async fn worktrees_inherit_the_base_policy_manifest() {
+        let base = tempfile::tempdir().unwrap();
+        let worktree = tempfile::tempdir().unwrap();
+        tokio::fs::create_dir_all(base.path().join(".loom"))
+            .await
+            .unwrap();
+        tokio::fs::write(
+            base.path().join(".loom/commands.toml"),
+            "[[command]]\nprogram = \"python3\"\nsandbox = false\n",
+        )
+        .await
+        .unwrap();
+        best_of_n::seed_workspace_manifests(base.path(), worktree.path()).await;
+        let seeded = tokio::fs::read_to_string(worktree.path().join(".loom/commands.toml"))
+            .await
+            .unwrap();
+        assert!(seeded.contains("python3"));
+        assert!(!worktree.path().join(".loom/verify.toml").exists());
+    }
 }

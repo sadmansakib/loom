@@ -14,6 +14,25 @@ use super::rollout::{run_rollout, vary_child_config};
 use super::select::{rank_key, run_selection_suites, winner_index};
 /// Removes the worktrees' registrations and directories. Best-effort:
 /// cleanup failures do not fail the report; the caller can re-prune.
+/// Copies the base workspace's opt-in `.loom` manifests (`commands.toml`,
+/// `verify.toml`) into a fresh worktree. Best-effort: absent manifests
+/// stay absent, and `capture_patch` deletes `.loom` before diffing so
+/// the copies never leak into patches.
+pub(super) async fn seed_workspace_manifests(base: &Path, worktree: &Path) {
+    let dest_dir = worktree.join(".loom");
+    if tokio::fs::create_dir_all(&dest_dir).await.is_err() {
+        return;
+    }
+    for name in ["commands.toml", "verify.toml"] {
+        let source = base.join(".loom").join(name);
+        if tokio::fs::try_exists(&source).await.unwrap_or(false)
+            && tokio::fs::copy(&source, dest_dir.join(name)).await.is_err()
+        {
+            return;
+        }
+    }
+}
+
 pub(super) async fn clean_worktrees(repo_root: &Path, root: &Path, count: usize) {
     for index in 0..count {
         let dir = root.join(index.to_string());
@@ -120,6 +139,13 @@ pub async fn best_of_n(
             clean_worktrees(&repo_root, &root, worktrees.len()).await;
             return Err(err);
         }
+        // The child engines resolve manifests from their own
+        // `<workspace>/.loom`, so without this copy every worktree
+        // falls back to the cargo-only policy: unlisted programs
+        // (python3, npm…) get no passthrough rule and die on the
+        // sandbox wrapper in environments without one (eval
+        // containers), killing best-of candidates en masse.
+        seed_workspace_manifests(&config.workspace, &dir).await;
         worktrees.push(dir);
     }
     // Item 28: optionally fork every rollout from one shared exploratory
