@@ -166,7 +166,8 @@ fn usage() -> ! {
   --evidence-first      evidence-first loop: rank task-relevant
                         files into the facts block and run the fixed-table check
                         before turn 1 and after uncovered edits, forwarding
-                        LOOM_EVIDENCE_FIRST=1 (the CLI reads it via clap env)
+                        LOOM_EVIDENCE_FIRST=true (clap bool env values must
+                        parse as true/false, not 1/0)
   --evidence-tests      evidence-first scope: run tests instead of the compile
                         check (ignored without --evidence-first)
 
@@ -206,9 +207,9 @@ fn feature_env_names(args: &Args) -> Vec<String> {
         envs.push(format!("LOOM_MAX_TURN_EXTENSIONS={max_extensions}"));
     }
     if args.evidence_first {
-        envs.push("LOOM_EVIDENCE_FIRST=1".to_owned());
+        envs.push("LOOM_EVIDENCE_FIRST=true".to_owned());
         if args.evidence_tests {
-            envs.push("LOOM_EVIDENCE_TESTS=1".to_owned());
+            envs.push("LOOM_EVIDENCE_TESTS=true".to_owned());
         }
     }
     envs
@@ -821,9 +822,9 @@ fn main() {
                 // Evidence-first: clap env on the in-container
                 // CLI, so the frozen script stays untouched.
                 if args.evidence_first {
-                    extra_env.push(("LOOM_EVIDENCE_FIRST".to_owned(), "1".to_owned()));
+                    extra_env.push(("LOOM_EVIDENCE_FIRST".to_owned(), "true".to_owned()));
                     if args.evidence_tests {
-                        extra_env.push(("LOOM_EVIDENCE_TESTS".to_owned(), "1".to_owned()));
+                        extra_env.push(("LOOM_EVIDENCE_TESTS".to_owned(), "true".to_owned()));
                     }
                 }
                 let spec = ContainerSpec {
