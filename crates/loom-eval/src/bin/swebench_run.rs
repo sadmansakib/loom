@@ -552,11 +552,27 @@ fn main() {
             "fetching {} from the datasets-server…",
             swebench::DATASET_ID
         );
+        // The datasets-server throws transient 502/503s several times a
+        // day; a bare fetch has killed whole arms at launch. Back off
+        // and retry before giving up.
         let body = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("tokio runtime")
-            .block_on(fetch_dataset_verified())
+            .block_on(async {
+                let mut last = String::new();
+                for attempt in 1..=5 {
+                    if attempt > 1 {
+                        println!("dataset fetch attempt {attempt}/5: retrying in 30s…");
+                        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    }
+                    match fetch_dataset_verified().await {
+                        Ok(body) => return Ok(body),
+                        Err(error) => last = error,
+                    }
+                }
+                Err(last)
+            })
             .unwrap_or_else(|error| panic!("dataset fetch: {error}"));
         let dataset = swebench::parse_dataset(&body);
         assert_eq!(dataset.len(), EXPECTED_ROWS);
