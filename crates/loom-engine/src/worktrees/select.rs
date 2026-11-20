@@ -24,12 +24,25 @@ pub(super) fn rank_key(run: &RolloutReport) -> (bool, u64, u32, u32) {
 
 /// Picks the winner: candidates need a non-empty patch and must not have
 /// failed the item 29 selection suite; ranking is the [`rank_key`] order
-/// with the rollout index as the final tie-break.
+/// with the rollout index as the final tie-break. When every patched
+/// candidate failed the suite, the best-ranked patched candidate still
+/// wins: an empty patch and a red one score the same, and a red suite
+/// verdict can be a false negative (a full-repo suite that cannot even
+/// run — missing optional deps, environment gaps — fails correct fixes
+/// too). Never invents a winner from patch-less candidates.
 pub(super) fn winner_index(runs: &[RolloutReport]) -> Option<usize> {
-    runs.iter()
-        .filter(|run| !run.patch.trim().is_empty() && run.suite_passed != Some(false))
-        .min_by_key(|run| (rank_key(run), run.index))
-        .map(|run| run.index)
+    let pick = |failed: bool| {
+        runs.iter()
+            .filter(|run| {
+                !run.patch.trim().is_empty() && (run.suite_passed == Some(false)) == failed
+            })
+            .min_by_key(|run| (rank_key(run), run.index))
+            .map(|run| run.index)
+    };
+    // Greens first; only when every patched candidate is red does the
+    // best red win. Unverdicted (None) candidates sit in the green
+    // bucket, preserving the "None never drops a candidate" rule.
+    pick(false).or_else(|| pick(true))
 }
 
 /// Item 29 selection pass: run the fixed-table suite in every candidate

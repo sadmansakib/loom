@@ -568,6 +568,41 @@ mod tests {
         assert_eq!(winner_index(&ties), Some(0), "index breaks full ties");
     }
 
+    #[test]
+    fn all_red_suites_still_pick_a_patched_candidate() {
+        let base = |index: usize, end: Option<&str>, patch: &str| RolloutReport {
+            index,
+            worktree: PathBuf::new(),
+            end_reason: end.map(str::to_owned),
+            summary: None,
+            markers: 0,
+            patch: patch.to_owned(),
+            cost_note: String::new(),
+            suite_passed: None,
+        };
+        let report = |index: usize, end: Option<&str>, patch: &str, suite: Option<bool>| {
+            let mut run = base(index, end, patch);
+            run.suite_passed = suite;
+            run
+        };
+        // A green (or unverdicted) candidate anywhere outranks every red one.
+        let runs = vec![
+            report(0, Some("end_turn"), "diff", Some(false)),
+            report(1, Some("end_turn"), "diff", None),
+        ];
+        assert_eq!(winner_index(&runs), Some(1));
+        // All red: the best-ranked patch still wins instead of nothing.
+        let runs = vec![
+            report(0, Some("end_turn"), "diff", Some(false)),
+            report(1, Some("max_turns"), "diff", Some(false)),
+            report(2, Some("end_turn"), "", Some(false)),
+        ];
+        assert_eq!(winner_index(&runs), Some(0));
+        // No patches at all: still no winner.
+        let runs = vec![report(0, Some("end_turn"), "", Some(false))];
+        assert_eq!(winner_index(&runs), None);
+    }
+
     #[tokio::test]
     async fn worktrees_inherit_the_base_policy_manifest() {
         let base = tempfile::tempdir().unwrap();
