@@ -1095,7 +1095,7 @@ pub(super) fn render_thread_scrolled(
 }
 
 /// Same renderer, optionally pinned to one logical line (the selected turn or
-/// call). Pinning wins over the scroll-back offset.
+/// call). The scroll-back offset counts up from the pinned row.
 pub(super) fn render_thread_scrolled_to(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -1107,26 +1107,38 @@ pub(super) fn render_thread_scrolled_to(
     // Reserve the last column for the scrollbar. Lines are fitted to the
     // width they will really get, so rows never overflow by that column.
     let full_width = usize::from(area.width.max(1));
-    let (mut fitted, mut ends) = super::wrap::fit_lines(lines, full_width);
-    let mut text_width = full_width;
-    let scrollbar = fitted.len() > inner_height && area.width > 1;
-    if scrollbar {
-        text_width = full_width.saturating_sub(1).max(1);
-        (fitted, ends) = super::wrap::fit_lines(lines, text_width);
-    }
-    let visual_lines = fitted.len();
-    let paragraph = Paragraph::new(fitted).style(Style::default().bg(theme::BG));
+    let scrollbar = area.width > 1 && super::wrap::exceeds(lines, full_width, inner_height);
+    let text_width = if scrollbar {
+        full_width.saturating_sub(1).max(1)
+    } else {
+        full_width
+    };
+    let ends = super::wrap::measure(lines, text_width);
+    let visual_lines = ends.last().copied().unwrap_or(0);
     let max_scroll = visual_lines.saturating_sub(inner_height);
     let scroll = anchor.filter(|anchor| *anchor < ends.len()).map_or_else(
         || max_scroll.saturating_sub(thread_scroll_back),
-        |anchor| ends[anchor].saturating_sub(3).min(max_scroll),
+        // Scrolling back counts up from the pinned row, so PageUp still
+        // works after a cancel or a row selection pins the view.
+        |anchor| {
+            ends[anchor]
+                .saturating_sub(3)
+                .min(max_scroll)
+                .saturating_sub(thread_scroll_back)
+        },
     );
+    // Only the rows on screen are built; the rest are just counted.
+    let (visible, skip) = super::wrap::window(lines, &ends, text_width, scroll, inner_height);
+    let paragraph = Paragraph::new(visible).style(Style::default().bg(theme::BG));
     let scroll = u16::try_from(scroll.min(usize::from(u16::MAX))).unwrap_or(u16::MAX);
     let text_area = Rect {
         width: u16::try_from(text_width).unwrap_or(area.width),
         ..area
     };
-    frame.render_widget(paragraph.scroll((scroll, 0)), text_area);
+    frame.render_widget(
+        paragraph.scroll((u16::try_from(skip).unwrap_or(u16::MAX), 0)),
+        text_area,
+    );
     if scrollbar {
         let track = usize::from(area.height);
         let thumb = (inner_height * track / visual_lines.max(1)).clamp(1, track);

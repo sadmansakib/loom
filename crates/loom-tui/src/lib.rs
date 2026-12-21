@@ -234,6 +234,18 @@ fn prompt_history_path() -> PathBuf {
     loom_core::paths::config_dir().join("prompt-history.jsonl")
 }
 
+/// How long one blocking input poll waits before re-arming. Also bounds how
+/// long a finished task can leave the reader busy for the next screen.
+const INPUT_POLL: Duration = Duration::from_millis(20);
+
+type InputPoll = tokio::task::JoinHandle<std::io::Result<bool>>;
+
+/// Waits on the blocking pool until terminal input is ready (or a short
+/// timeout passes), so the async loop can await it like any other event.
+fn spawn_input_poll() -> InputPoll {
+    tokio::task::spawn_blocking(|| event::poll(INPUT_POLL))
+}
+
 fn prefs_path() -> PathBuf {
     loom_core::paths::config_dir().join("tui.json")
 }
@@ -711,14 +723,26 @@ async fn run_interactive(
             let effort = format!("{:?}", config.reasoning_effort).to_lowercase();
             let mut run = Box::pin(engine.run_task(session, task, &sink, &task_control));
             let mut last_ctrl_c: Option<std::time::Instant> = None;
+            // Input is awaited by a blocking poll the select can race, so a
+            // key wakes the loop at once instead of waiting for the next tick.
+            // While one is in flight it owns the terminal's input reader, so
+            // nothing else polls; it is `None` whenever the loop body may
+            // read, run an editor, or poll directly.
+            let mut input_poll: Option<InputPoll> = None;
+            let mut idle_wake = false;
             let result = loop {
                 if should_quit {
                     break None;
                 }
                 tick_notice(&mut notice, &mut notice_clock, false);
                 // Skip the draw while input is queued — the select below
-                // drains the burst, then one draw catches up.
-                if !event::poll(Duration::ZERO)? {
+                // drains the burst, then one draw catches up. A wake that
+                // changed nothing (the poll timing out) draws nothing.
+                let input_queued = input_poll.is_none() && event::poll(Duration::ZERO)?;
+                if input_poll.is_none() {
+                    input_poll = Some(spawn_input_poll());
+                }
+                if !input_queued && !std::mem::take(&mut idle_wake) {
                     terminal.draw(|frame| {
                         draw_live(
                             frame,
@@ -786,8 +810,20 @@ async fn run_interactive(
                     () = tokio::time::sleep(FRAME_TICK) => {
                         reducer.tick(epoch_millis());
                     }
-                    input_evt = async { event::read() }, if event::poll(Duration::ZERO)? => {
-                        let event = input_evt?;
+                    ready = async {
+                        match input_poll.as_mut() {
+                            Some(handle) => handle.await,
+                            None => std::future::pending().await,
+                        }
+                    }, if input_poll.is_some() => {
+                        input_poll = None;
+                        if !matches!(ready, Ok(Ok(true))) {
+                            // The poll timed out (or its thread died): nothing
+                            // to read. Re-arm at the top without a redraw.
+                            idle_wake = true;
+                            continue;
+                        }
+                        let event = event::read()?;
                         // Esc and ^C cancel through the token. A second
                         // ^C within two seconds leaves the TUI at once.
                         if let Event::Key(crossterm::event::KeyEvent {
