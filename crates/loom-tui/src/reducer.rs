@@ -1105,6 +1105,19 @@ impl Reducer {
         }
     }
 
+    /// Whether anything on screen counts time: a running tool's `N ms`
+    /// readout or a retry countdown. When false, a clock tick changes no
+    /// visible cell (bar the seconds-resolution elapsed label) and the
+    /// frame need not be repainted for it.
+    #[must_use]
+    pub fn has_live_clock(&self) -> bool {
+        self.is_retrying()
+            || self
+                .tools
+                .values()
+                .any(|tool| tool.started_at_millis.is_some() && tool.completed_at_millis.is_none())
+    }
+
     /// Whether a backoff wait is currently pending.
     #[must_use]
     pub fn is_retrying(&self) -> bool {

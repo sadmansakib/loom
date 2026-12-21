@@ -65,18 +65,20 @@ pub use scene_views::Scene;
 use terminal::{LiveFrame, draw_live, terminal_session, workspace_label};
 
 const FRAME_TICK: Duration = Duration::from_millis(35);
+/// Shortest gap between two painted frames while a task streams events.
+/// Event bursts coalesce into one paint; keystrokes bypass the cap.
+const MIN_FRAME: Duration = Duration::from_millis(16);
+/// Repaint cadence for time-driven readouts (a running tool's ms counter).
+const CLOCK_FRAME: Duration = Duration::from_millis(100);
 /// DESIGN.md "Compact notice": one slot, latest wins, 8 s once the status
 /// bar is uncovered.
 const NOTICE_TTL: Duration = Duration::from_secs(8);
-/// Idle draws happen on state change; this is the keep-alive cadence for
-/// time-driven visuals (notice expiry) that must outlive skipped draws.
-const IDLE_REDRAW: Duration = Duration::from_secs(1);
-
 /// Whether the idle loop should draw this iteration. Rapid input must not
 /// snowball latency: while events are queued the loop drains the burst and
 /// skips drawing, so a swipe costs one draw at the end, not one per event.
-fn draw_due(need_draw: bool, since_last_draw: Duration, input_pending: bool) -> bool {
-    (need_draw || since_last_draw >= IDLE_REDRAW) && !input_pending
+/// A static screen is never repainted: only state changes draw.
+fn draw_due(need_draw: bool, input_pending: bool) -> bool {
+    need_draw && !input_pending
 }
 
 /// Engine capabilities `loom tui` exposes on top of provider, model,
@@ -482,10 +484,9 @@ async fn run_interactive(
     let mut sidebar = matches!(crossterm::terminal::size(), Ok((width, _)) if width >= 120);
     let mut should_quit = false;
     let mut last_elapsed = None;
-    // Idle-loop redraw bookkeeping: draw when state changed, else at most
-    // once per IDLE_REDRAW — a static screen costs no repeated draws.
+    // Idle-loop redraw bookkeeping: draw only when state changed — a static
+    // screen costs no repeated draws.
     let mut need_draw = true;
-    let mut last_draw = std::time::Instant::now();
     // In-flight background `/resume`; applied by the idle loop when done.
     let mut resuming: Option<tokio::task::JoinHandle<ResumeOutcome>> = None;
     let mut sessions_bg: Option<tokio::task::JoinHandle<SessionsBg>> = None;
@@ -729,20 +730,33 @@ async fn run_interactive(
             // nothing else polls; it is `None` whenever the loop body may
             // read, run an editor, or poll directly.
             let mut input_poll: Option<InputPoll> = None;
-            let mut idle_wake = false;
+            // Paint only what changed: `dirty` is set by events, input and
+            // visible clock movement; `urgent` (a keystroke) skips the
+            // frame-rate cap so typing never waits on coalescing.
+            let mut dirty = true;
+            let mut urgent = true;
+            let mut last_paint = std::time::Instant::now();
+            let mut last_secs = started_at.elapsed().as_secs();
             let result = loop {
                 if should_quit {
                     break None;
                 }
+                let had_notice = notice.is_some();
                 tick_notice(&mut notice, &mut notice_clock, false);
+                dirty |= had_notice && notice.is_none();
                 // Skip the draw while input is queued — the select below
                 // drains the burst, then one draw catches up. A wake that
-                // changed nothing (the poll timing out) draws nothing.
+                // changed nothing (the poll timing out, a tick with no
+                // visible clock) draws nothing.
                 let input_queued = input_poll.is_none() && event::poll(Duration::ZERO)?;
                 if input_poll.is_none() {
                     input_poll = Some(spawn_input_poll());
                 }
-                if !input_queued && !std::mem::take(&mut idle_wake) {
+                let frame_ready = urgent || last_paint.elapsed() >= MIN_FRAME;
+                if dirty && frame_ready && !input_queued {
+                    dirty = false;
+                    urgent = false;
+                    last_paint = std::time::Instant::now();
                     terminal.draw(|frame| {
                         draw_live(
                             frame,
@@ -782,8 +796,16 @@ async fn run_interactive(
                         );
                     })?;
                 }
+                // A deferred frame wakes the loop when the cap lifts, not at
+                // the next tick.
+                let wait = if dirty {
+                    MIN_FRAME.saturating_sub(last_paint.elapsed())
+                } else {
+                    FRAME_TICK
+                };
                 tokio::select! {
                     event = events.recv() => {
+                        dirty = true;
                         if let Some(event) = event {
                             if let loom_core::EventKind::ContextHandoff { turn, chars } = &event.kind
                             {
@@ -798,6 +820,8 @@ async fn run_interactive(
                         }
                     }
                     request = approval_rx.recv(), if pending_approval.is_none() => {
+                        dirty = true;
+                        urgent = true;
                         if let Some(request) = request {
                             reducer.note_event(format!("ApprovalRequested {}", request.label()));
                             pending_approval = Some(request);
@@ -807,8 +831,15 @@ async fn run_interactive(
                     result = &mut run => {
                         break Some(result);
                     }
-                    () = tokio::time::sleep(FRAME_TICK) => {
+                    () = tokio::time::sleep(wait) => {
                         reducer.tick(epoch_millis());
+                        let secs = started_at.elapsed().as_secs();
+                        if secs != last_secs
+                            || (reducer.has_live_clock() && last_paint.elapsed() >= CLOCK_FRAME)
+                        {
+                            last_secs = secs;
+                            dirty = true;
+                        }
                     }
                     ready = async {
                         match input_poll.as_mut() {
@@ -820,9 +851,10 @@ async fn run_interactive(
                         if !matches!(ready, Ok(Ok(true))) {
                             // The poll timed out (or its thread died): nothing
                             // to read. Re-arm at the top without a redraw.
-                            idle_wake = true;
                             continue;
                         }
+                        dirty = true;
+                        urgent = true;
                         let event = event::read()?;
                         // Esc and ^C cancel through the token. A second
                         // ^C within two seconds leaves the TUI at once.
@@ -1096,7 +1128,7 @@ async fn run_interactive(
         }
         // With input still queued, skip this draw: handling one event +
         // one draw per iteration lets fast scrolling snowball latency.
-        if draw_due(need_draw, last_draw.elapsed(), event::poll(Duration::ZERO)?) {
+        if draw_due(need_draw, event::poll(Duration::ZERO)?) {
             terminal.draw(|frame| {
                 let session_label = active.as_ref().map(|(_, session)| session.id.to_string());
                 draw_live(
@@ -1137,7 +1169,6 @@ async fn run_interactive(
                 );
             })?;
             need_draw = false;
-            last_draw = std::time::Instant::now();
         }
         if should_quit {
             return Ok(());
@@ -2698,19 +2729,19 @@ mod tests {
             queued -= 1;
             handled += 1;
             need_draw = true;
-            if draw_due(need_draw, Duration::ZERO, queued > 0) {
+            if draw_due(need_draw, queued > 0) {
                 draws += 1;
                 need_draw = false;
             }
         }
-        if draw_due(need_draw, Duration::ZERO, false) {
+        if draw_due(need_draw, false) {
             draws += 1;
         }
         assert_eq!(handled, 250);
         assert!(draws <= 2, "one draw per burst, got {draws}");
-        // Idle redraw still fires on timeout, and pending input defers it.
-        assert!(draw_due(false, Duration::from_secs(2), false));
-        assert!(!draw_due(true, Duration::ZERO, true));
+        // A static screen never repaints, and pending input defers a draw.
+        assert!(!draw_due(false, false));
+        assert!(!draw_due(true, true));
     }
 
     #[test]
