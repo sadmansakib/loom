@@ -688,10 +688,23 @@ pub fn draw_picker(frame: &mut Frame<'_>, picker: &PickerState) {
         let detail = selected.map_or_else(
             || vec![muted("selection unavailable")],
             |choice| {
-                vec![
+                // Inner width of the detail panel: borders and padding come off.
+                let inner = usize::from(SIDEBAR_WIDTH).saturating_sub(4);
+                let mut selection = vec![
                     heading("SELECTION"),
                     body(&format!("provider  {}", choice.provider)),
-                    body(&format!("model     {}", choice.model)),
+                ];
+                if "model     ".len() + choice.model.chars().count() <= inner {
+                    selection.push(body(&format!("model     {}", choice.model)));
+                } else {
+                    selection.push(body("model"));
+                    selection.extend(
+                        sidebar::wrap_identifier(&choice.model, inner.saturating_sub(2))
+                            .iter()
+                            .map(|piece| body(&format!("  {piece}"))),
+                    );
+                }
+                selection.extend(vec![
                     body(&format!(
                         "effort    {}",
                         if choice.efforts.is_empty() {
@@ -711,28 +724,35 @@ pub fn draw_picker(frame: &mut Frame<'_>, picker: &PickerState) {
                             )
                         },
                     )),
-                ]
+                    if choice.capabilities.is_some_and(|cap| !cap.tool_calls) {
+                        Line::from(Span::styled(
+                            "⚠ no tool calling: tasks cannot read or edit files",
+                            fg(theme::AMBER),
+                        ))
+                    } else {
+                        Line::default()
+                    },
+                ]);
+                selection
             },
         );
         render_panel(frame, columns[1], "selected", detail);
     }
+    // The notice (e.g. "catalog unavailable") is a status line on top of
+    // the key hints, never a replacement for them: first-run users have a
+    // notice showing and still need to know how to drive the list.
+    let mut footer = Vec::new();
     if let Some(notice) = picker.notice.as_deref() {
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("· ", fg(theme::AMBER)),
-                Span::styled(notice, fg(theme::IVORY)),
-            ])),
-            rows[2],
-        );
-    } else {
-        frame.render_widget(
-            Paragraph::new(
-                "↑/↓ choose · / search · Tab effort · Enter apply · Esc clear/back · r refresh",
-            )
-            .style(fg(theme::DIM)),
-            rows[2],
-        );
+        footer.push(Line::from(vec![
+            Span::styled("· ", fg(theme::AMBER)),
+            Span::styled(notice, fg(theme::IVORY)),
+        ]));
     }
+    footer.push(Line::from(Span::styled(
+        "↑/↓ choose · PgUp/PgDn page · Home/End · / search · Tab effort · Enter apply · Esc back · r refresh",
+        fg(theme::DIM),
+    )));
+    frame.render_widget(Paragraph::new(footer).wrap(Wrap { trim: true }), rows[2]);
 }
 
 fn draw_empty_picker(frame: &mut Frame<'_>) {
@@ -1238,6 +1258,13 @@ fn draw_palette(frame: &mut Frame<'_>, area: Rect, input: &str, selected: usize,
     } else {
         0
     };
+    // Pad every name to the widest match so the descriptions line up in a
+    // column instead of ragged-following each name.
+    let name_width = matches
+        .iter()
+        .map(|command| command.name.chars().count())
+        .max()
+        .unwrap_or(0);
     let mut lines: Vec<Line<'_>> = matches
         .iter()
         .enumerate()
@@ -1252,7 +1279,7 @@ fn draw_palette(frame: &mut Frame<'_>, area: Rect, input: &str, selected: usize,
             };
             Line::from(vec![
                 Span::styled(
-                    format!("{marker}{}", command.name),
+                    format!("{marker}{:<name_width$}", command.name),
                     fg(if selected_row {
                         theme::AMBER
                     } else {
@@ -1275,7 +1302,7 @@ fn draw_palette(frame: &mut Frame<'_>, area: Rect, input: &str, selected: usize,
         )));
     }
     lines.push(Line::from(Span::styled(
-        " ↑↓ move · Enter run · Esc close",
+        " ↑↓ move · Tab complete · Enter run · Esc close",
         fg(theme::DIM),
     )));
     frame.render_widget(Clear, area);
@@ -1786,7 +1813,8 @@ mod tests {
     }
 
     /// A picker notice (engine-open failure, discovery state) must be
-    /// visible in the footer, not swallowed.
+    /// visible in the footer, and must not displace the key hints: on first
+    /// run a notice is always showing and the hints are the only guidance.
     #[test]
     fn picker_footer_shows_the_notice() {
         let mut picker = crate::picker::PickerState::empty();
@@ -1802,8 +1830,8 @@ mod tests {
             .collect();
         assert!(rendered.contains("no custom credentials"));
         assert!(
-            !rendered.contains("↑/↓ choose"),
-            "notice replaces the hint line"
+            rendered.contains("↑/↓ choose"),
+            "the key hints stay visible beside the notice"
         );
     }
 
@@ -4045,7 +4073,7 @@ mod retry_scene_tests {
             (
                 include_str!("../tests/fixtures/quota-exhausted.ndjson"),
                 "QuotaExhausted",
-                "Top up, or loom auth switch deepseek <label>",
+                "Top up, or switch accounts in /account.",
             ),
             (
                 include_str!("../tests/fixtures/content-filter.ndjson"),

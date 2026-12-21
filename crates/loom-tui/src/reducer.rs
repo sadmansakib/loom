@@ -225,9 +225,15 @@ impl FailureState {
         let lower = reason.to_lowercase();
         let http_status = failure.http_status.or_else(|| http_status(reason));
         let stop_reason = failure.stop_reason.as_deref();
+        // Billing errors often mention `max_tokens` ("requires more credits,
+        // or fewer max_tokens"), so quota is decided before any free-text
+        // max-tokens match; only the provider's own stop reason outranks it.
+        let quota_exhausted = failure.model_kind == Some(ModelErrorKind::QuotaExhausted)
+            || http_status == Some(402)
+            || lower.contains("quota_exhausted")
+            || lower.contains("quota exhausted");
         if stop_reason == Some("max_tokens")
-            || lower.contains("max_tokens")
-            || lower.contains("max tokens")
+            || (!quota_exhausted && (lower.contains("max_tokens") || lower.contains("max tokens")))
         {
             return Self {
                 kind: FailureKind::MaxTokens,
@@ -263,18 +269,15 @@ impl FailureState {
                 elapsed_ms,
             };
         }
-        if failure.model_kind == Some(ModelErrorKind::QuotaExhausted)
-            || lower.contains("quota_exhausted")
-            || lower.contains("quota exhausted")
-        {
+        if quota_exhausted {
             return Self {
                 kind: FailureKind::QuotaExhausted,
                 title: "QuotaExhausted".to_owned(),
                 subtitle: None,
                 http_status,
-                body: "DeepSeek reports insufficient balance. Not retried.".to_owned(),
-                action: "Top up, or loom auth switch deepseek <label>".to_owned(),
-                command: Some("loom auth switch deepseek <label>".to_owned()),
+                body: "The provider reports insufficient credit or quota. Not retried.".to_owned(),
+                action: "Top up, or switch accounts in /account.".to_owned(),
+                command: Some("/account".to_owned()),
                 retry_kind: None,
                 attempts: attempt.unwrap_or(1),
                 intact_turn,
@@ -2959,6 +2962,32 @@ mod tests {
         assert_eq!(reducer.retry_policy.idle_timeout_ms, Some(300_000));
         assert_eq!(reducer.retries[0].http_status, Some(503));
         assert_eq!(reducer.retry_wait.as_ref().unwrap().next_attempt, 2);
+    }
+
+    #[test]
+    fn credit_errors_mentioning_max_tokens_are_quota_not_output_limit() {
+        // OpenRouter's 402 reads "requires more credits, or fewer max_tokens".
+        let task_id = TaskId::new();
+        let mut reducer = Reducer::default();
+        reducer.reduce(&event(0, task_id, EventKind::TaskStarted), 1);
+        reducer.reduce(
+            &event(
+                1,
+                task_id,
+                EventKind::TaskFailed {
+                    reason: "model request failed: HTTP 402 This request requires more \
+                             credits, or fewer max_tokens."
+                        .into(),
+                    model_kind: None,
+                    http_status: None,
+                    stop_reason: None,
+                },
+            ),
+            2,
+        );
+        let card = reducer.failure.unwrap();
+        assert_eq!(card.kind, FailureKind::QuotaExhausted);
+        assert_eq!(card.http_status, Some(402));
     }
 
     #[test]

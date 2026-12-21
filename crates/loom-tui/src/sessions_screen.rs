@@ -453,7 +453,7 @@ fn draw_list(frame: &mut Frame<'_>, area: Rect, screen: &SessionsScreen, filtere
             Span::styled(format!("{mark} {} ", short_id(&row.id)), id_style),
             Span::styled(status, status_style),
             Span::styled(
-                format!("  {} · ", clock_label(row.started_millis)),
+                format!("  {}", clock_label(row.started_millis)),
                 Style::default().fg(theme::DIM),
             ),
         ]));

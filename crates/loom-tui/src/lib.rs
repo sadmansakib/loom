@@ -302,6 +302,16 @@ fn save_prefs(config: &EngineConfig) {
     }
 }
 
+/// Footer status while the engine opens. On macOS the credential lookup can
+/// sit behind a Keychain prompt, which is easy to miss behind the terminal.
+fn opening_notice(model: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("opening {model}… (macOS may be asking to unlock the Keychain)")
+    } else {
+        format!("opening {model}…")
+    }
+}
+
 fn default_config(
     provider: Option<String>,
     model: Option<String>,
@@ -608,6 +618,13 @@ async fn run_interactive(
                                 engine_overrides =
                                     engine_overrides.with_credential(credential.clone());
                             }
+                            // Opening the engine can block on credential lookup (the OS
+                            // keychain may be waiting on an unlock or approval prompt), and
+                            // the loop cannot redraw meanwhile. Paint the status first so the
+                            // frozen-looking screen says what it is waiting for.
+                            picker_state.notice = Some(opening_notice(&config.model));
+                            terminal
+                                .draw(|frame| scene_views::draw_picker(frame, &picker_state))?;
                             match open_engine(
                                 &config,
                                 engine_overrides,
@@ -976,7 +993,13 @@ async fn run_interactive(
             && let Some(handle) = sessions_bg.take()
         {
             match handle.await {
-                Ok(SessionsBg::Screen(screen)) => sessions = Some(screen),
+                Ok(SessionsBg::Screen(screen)) => {
+                    sessions = Some(screen);
+                    // The "loading" status is moot once the list is on screen.
+                    if notice.as_deref() == Some("loading sessions…") {
+                        notice = None;
+                    }
+                }
                 Ok(SessionsBg::Preview { id, preview }) => {
                     if let Some(screen) = sessions.as_mut()
                         && screen.selected_id().as_deref() == Some(id.as_str())
@@ -2901,6 +2924,31 @@ mod tests {
         assert_eq!(picker.selected().provider, "openrouter");
         assert!(navigate_picker(&mut picker, KeyCode::Up));
         assert_eq!(picker.selected().provider, "deepseek");
+    }
+
+    #[test]
+    fn picker_up_from_the_first_row_wraps_to_the_last() {
+        let mut picker = picker_with_models();
+        let last = picker.choices.len() - 1;
+        picker.selected = 0;
+        assert!(navigate_picker(&mut picker, KeyCode::Up));
+        assert_eq!(picker.selected, last);
+        assert!(navigate_picker(&mut picker, KeyCode::Down));
+        assert_eq!(picker.selected, 0);
+    }
+
+    #[test]
+    fn picker_page_and_edge_keys_move_without_wrapping() {
+        let mut picker = picker_with_models();
+        let last = picker.choices.len() - 1;
+        assert!(navigate_picker(&mut picker, KeyCode::End));
+        assert_eq!(picker.selected, last);
+        assert!(navigate_picker(&mut picker, KeyCode::PageDown));
+        assert_eq!(picker.selected, last, "page down stops at the end");
+        assert!(navigate_picker(&mut picker, KeyCode::PageUp));
+        assert_eq!(picker.selected, 0, "page up clamps at the start");
+        assert!(navigate_picker(&mut picker, KeyCode::Home));
+        assert_eq!(picker.selected, 0);
     }
 
     #[test]

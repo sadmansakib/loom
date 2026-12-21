@@ -284,7 +284,7 @@ fn cell(text: &str, width: usize, style: Style) -> Span<'static> {
 
 /// Width of the elastic model column for a table of `width` cells.
 fn model_width(width: u16) -> usize {
-    (usize::from(width).saturating_sub(57)).clamp(4, 24)
+    (usize::from(width).saturating_sub(57)).clamp(4, 44)
 }
 
 fn status_mark(status: Option<TaskStatus>) -> (&'static str, ratatui::style::Color) {

@@ -151,20 +151,31 @@ pub(crate) fn handle_picker_key(
     }
 }
 
+/// Rows a PageUp/PageDown press moves in the model list.
+const PICKER_PAGE_ROWS: isize = 10;
+
+/// How one navigation key moves the selection.
+enum PickerMove {
+    /// One row, wrapping past either end.
+    Step(isize),
+    /// Many rows, stopping at the end of the list.
+    Jump(isize),
+}
+
 pub(crate) fn navigate_picker(picker: &mut PickerState, code: KeyCode) -> bool {
-    let delta = match code {
-        KeyCode::Up => Some(-1),
-        KeyCode::Down => Some(1),
-        KeyCode::Char('k') if !picker.searching => Some(-1),
-        KeyCode::Char('j') if !picker.searching => Some(1),
+    let movement = match code {
+        KeyCode::Up => PickerMove::Step(-1),
+        KeyCode::Down => PickerMove::Step(1),
+        KeyCode::Char('k') if !picker.searching => PickerMove::Step(-1),
+        KeyCode::Char('j') if !picker.searching => PickerMove::Step(1),
+        KeyCode::PageUp => PickerMove::Jump(-PICKER_PAGE_ROWS),
+        KeyCode::PageDown => PickerMove::Jump(PICKER_PAGE_ROWS),
+        KeyCode::Home => PickerMove::Jump(isize::MIN / 2),
+        KeyCode::End => PickerMove::Jump(isize::MAX / 2),
         KeyCode::Backspace
         | KeyCode::Enter
         | KeyCode::Left
         | KeyCode::Right
-        | KeyCode::Home
-        | KeyCode::End
-        | KeyCode::PageUp
-        | KeyCode::PageDown
         | KeyCode::Tab
         | KeyCode::BackTab
         | KeyCode::Delete
@@ -183,8 +194,9 @@ pub(crate) fn navigate_picker(picker: &mut PickerState, code: KeyCode) -> bool {
         | KeyCode::Media(_)
         | KeyCode::Modifier(_) => return false,
     };
-    if let Some(delta) = delta {
-        picker.move_model(delta);
+    match movement {
+        PickerMove::Step(delta) => picker.move_model(delta),
+        PickerMove::Jump(delta) => picker.jump_model(delta),
     }
     true
 }
@@ -486,8 +498,30 @@ impl PickerState {
             .iter()
             .position(|index| *index == self.selected)
             .unwrap_or(0);
-        let next = current.wrapping_add_signed(delta) % len;
-        self.selected = indices[next];
+        // Up from the first row must land on the last (and Down from the
+        // last on the first); `rem_euclid` keeps that exact for any length.
+        let len_signed = isize::try_from(len).unwrap_or(isize::MAX);
+        let current_signed = isize::try_from(current).unwrap_or(0);
+        let next = current_signed.saturating_add(delta).rem_euclid(len_signed);
+        self.selected = indices[usize::try_from(next).unwrap_or(0)];
+        self.normalize_effort();
+    }
+
+    /// Moves the selection by `delta` rows and stops at either end instead
+    /// of wrapping: a page jump past the end should land on the last row.
+    pub(crate) fn jump_model(&mut self, delta: isize) {
+        let indices = self.filtered_indices();
+        if indices.is_empty() {
+            return;
+        }
+        let current = indices
+            .iter()
+            .position(|index| *index == self.selected)
+            .unwrap_or(0);
+        let last = isize::try_from(indices.len() - 1).unwrap_or(isize::MAX);
+        let current_signed = isize::try_from(current).unwrap_or(0);
+        let next = current_signed.saturating_add(delta).clamp(0, last);
+        self.selected = indices[usize::try_from(next).unwrap_or(0)];
         self.normalize_effort();
     }
 

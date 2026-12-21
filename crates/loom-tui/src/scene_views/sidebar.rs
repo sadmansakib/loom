@@ -185,26 +185,28 @@ pub(super) fn draw_runtime_sidebar(
             .map_or_else(|| "unbounded".to_owned(), format_duration);
         // The wireframe gives each `.lb` a 14px top margin, which reads as
         // one blank row between the three sections in a terminal.
-        let lines = vec![
+        let mut lines = vec![
             Line::default(),
             heading("SESSION"),
             sidebar_idle_row("new", "no turns yet", width, true),
-            sidebar_idle_row(
-                "model",
-                options.model.unwrap_or("not reported"),
-                width,
-                false,
+        ];
+        lines.extend(sidebar_idle_rows(
+            "model",
+            options.model.unwrap_or("not reported"),
+            width,
+            false,
+        ));
+        lines.extend(sidebar_idle_rows(
+            "effort / thinking",
+            &format!(
+                "{} · {}",
+                options.effort.unwrap_or("not reported"),
+                options.thinking.unwrap_or("not reported")
             ),
-            sidebar_idle_row(
-                "effort / thinking",
-                &format!(
-                    "{} · {}",
-                    options.effort.unwrap_or("not reported"),
-                    options.thinking.unwrap_or("not reported")
-                ),
-                width,
-                false,
-            ),
+            width,
+            false,
+        ));
+        lines.extend([
             Line::default(),
             heading("DEFAULT BUDGET"),
             sidebar_idle_row("turns", &turns, width, false),
@@ -233,7 +235,7 @@ pub(super) fn draw_runtime_sidebar(
                 width,
                 false,
             ),
-        ];
+        ]);
         frame.render_widget(
             Paragraph::new(lines)
                 .style(Style::default().bg(theme::BG))
@@ -279,34 +281,35 @@ pub(super) fn draw_runtime_sidebar(
         } else {
             (super::status_glyph(reducer), status_label(reducer))
         };
-    let task_detail = if retrying {
+    let task_detail: Vec<String> = if retrying {
         let turn = reducer.turn.unwrap_or(0);
         let limit = options
             .turn_limit
             .map_or_else(|| "?".to_owned(), |limit| limit.to_string());
-        format!("{task_id} · turn {turn} of {limit}")
+        vec![task_id.clone(), format!("turn {turn} of {limit}")]
     } else {
-        format!(
-            "{task_id} · {} · {}",
-            options.task_mode.unwrap_or("mode unavailable"),
-            options.task_label.unwrap_or("no label"),
-        )
+        vec![
+            task_id.clone(),
+            options.task_mode.unwrap_or("mode unavailable").to_owned(),
+            options.task_label.unwrap_or("no label").to_owned(),
+        ]
     };
-    let task_lines = vec![
-        heading("TASK"),
-        {
-            let gap = usize::from(content.width)
-                .saturating_sub(status_text.chars().count() + elapsed_label.chars().count() + 2)
-                .max(1);
-            Line::from(vec![
-                Span::styled(format!("{status_glyph} "), fg(status_color)),
-                Span::styled(status_text, fg(status_color).add_modifier(Modifier::BOLD)),
-                Span::raw(" ".repeat(gap)),
-                Span::styled(elapsed_label.clone(), fg(theme::DIM)),
-            ])
-        },
-        muted(&task_detail),
-    ];
+    let mut task_lines = vec![heading("TASK"), {
+        let gap = usize::from(content.width)
+            .saturating_sub(status_text.chars().count() + elapsed_label.chars().count() + 2)
+            .max(1);
+        Line::from(vec![
+            Span::styled(format!("{status_glyph} "), fg(status_color)),
+            Span::styled(status_text, fg(status_color).add_modifier(Modifier::BOLD)),
+            Span::raw(" ".repeat(gap)),
+            Span::styled(elapsed_label.clone(), fg(theme::DIM)),
+        ])
+    }];
+    task_lines.extend(
+        wrap_tokens(&task_detail, usize::from(content.width))
+            .iter()
+            .map(|line| muted(line)),
+    );
 
     let turns = reducer.turn.map(u64::from);
     let turn_limit = options.turn_limit.map(u64::from);
@@ -812,9 +815,9 @@ pub(super) fn draw_runtime_sidebar(
             .take(event_rows.saturating_sub(1).min(3))
             .map(|(sequence, name, count)| {
                 if count > 1 {
-                    event_line(&format!("#{sequence} {name} ×{count}"))
+                    event_line(&format!("{sequence} {name} ×{count}"))
                 } else {
-                    event_line(&format!("#{sequence} {name}"))
+                    event_line(&format!("{sequence} {name}"))
                 }
             }),
     );
@@ -892,11 +895,18 @@ fn run_record_lines(
             fg(theme::CORAL),
         )));
     }
-    lines.push(muted(&format!(
-        "{task_id} · {} · {}",
-        options.model.unwrap_or("model unavailable"),
-        options.effort.unwrap_or("effort unavailable"),
-    )));
+    lines.extend(
+        wrap_tokens(
+            &[
+                task_id.to_owned(),
+                options.model.unwrap_or("model unavailable").to_owned(),
+                options.effort.unwrap_or("effort unavailable").to_owned(),
+            ],
+            usize::from(width),
+        )
+        .iter()
+        .map(|line| muted(line)),
+    );
     if let Some(failure) = &reducer.failure {
         lines.push(muted(&format!(
             "{} · session intact at turn {}",
@@ -1264,22 +1274,56 @@ fn aligned_spans(mut left: Vec<Span<'static>>, right: String, width: u16) -> Lin
     Line::from(left)
 }
 
+/// Greedy wrap of `names` into lines of at most `width` cells, joined by
+/// ` · `. Segments are never split across the separator, so a line never
+/// ends in a dangling `·`; a single segment wider than the panel (a long
+/// model id) is broken at identifier boundaries by [`wrap_identifier`].
 fn wrap_tokens(names: &[String], width: usize) -> Vec<String> {
+    const SEPARATOR: &str = " · ";
+    let separator_width = SEPARATOR.chars().count();
     let mut lines = Vec::new();
     let mut current = String::new();
-    for (index, name) in names.iter().enumerate() {
-        let separator = if index == 0 { "" } else { " · " };
-        if !current.is_empty() && current.chars().count() + separator.len() + name.len() > width {
-            lines.push(std::mem::take(&mut current));
+    for name in names {
+        let pieces = wrap_identifier(name, width);
+        for (index, piece) in pieces.into_iter().enumerate() {
+            let continues = index > 0;
+            let fits = current.chars().count() + separator_width + piece.chars().count() <= width;
+            if !current.is_empty() && (continues || !fits) {
+                lines.push(std::mem::take(&mut current));
+            }
+            if !current.is_empty() {
+                current.push_str(SEPARATOR);
+            }
+            current.push_str(&piece);
         }
-        if !current.is_empty() {
-            current.push_str(separator);
-        }
-        current.push_str(name);
     }
     if !current.is_empty() {
         lines.push(current);
     }
+    lines
+}
+
+/// Splits one unbroken identifier (model id, path) into lines of at most
+/// `width` cells, preferring to break after `/ : - _ .` so the pieces stay
+/// readable; falls back to a hard split only when no boundary fits.
+pub(crate) fn wrap_identifier(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= width {
+        return vec![text.to_owned()];
+    }
+    let mut lines = Vec::new();
+    let mut start = 0;
+    while chars.len() - start > width {
+        let window = &chars[start..start + width];
+        let cut = window
+            .iter()
+            .rposition(|ch| matches!(ch, '/' | ':' | '-' | '_' | '.'))
+            .map_or(width, |index| index + 1);
+        lines.push(chars[start..start + cut].iter().collect());
+        start += cut;
+    }
+    lines.push(chars[start..].iter().collect());
     lines
 }
 
@@ -1403,6 +1447,24 @@ pub(super) fn sidebar_budget_text(label: &str, value: &str, width: u16) -> Line<
 
 /// Idle rows follow the wireframe's `r()`: the label is normal text and only
 /// the placeholder value (`no turns yet`) is dim.
+/// Like [`sidebar_idle_row`], but a value too wide to sit beside its label
+/// moves to indented lines of its own (broken at identifier boundaries)
+/// instead of being hard-wrapped mid-word by the paragraph.
+fn sidebar_idle_rows(label: &str, value: &str, width: u16, value_dim: bool) -> Vec<Line<'static>> {
+    let used = label.chars().count() + value.chars().count() + 2;
+    if used <= usize::from(width) {
+        return vec![sidebar_idle_row(label, value, width, value_dim)];
+    }
+    let value_style = fg(if value_dim { theme::DIM } else { theme::IVORY });
+    let mut lines = vec![Line::from(Span::styled(label.to_owned(), fg(theme::IVORY)))];
+    lines.extend(
+        wrap_identifier(value, usize::from(width).saturating_sub(2))
+            .into_iter()
+            .map(|piece| Line::from(Span::styled(format!("  {piece}"), value_style))),
+    );
+    lines
+}
+
 fn sidebar_idle_row(label: &str, value: &str, width: u16, value_dim: bool) -> Line<'static> {
     sidebar_row(
         label,
@@ -1533,4 +1595,49 @@ pub(super) fn optional_budget(value: Option<u64>) -> String {
         || "unbounded".to_owned(),
         |remaining| format!("{remaining} remaining"),
     )
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::{wrap_identifier, wrap_tokens};
+
+    #[test]
+    fn identifiers_break_after_separators_not_mid_word() {
+        let lines = wrap_identifier("kilo/baidu/ernie-5.5-flash-preview:free-1M-txt", 20);
+        assert!(
+            lines.iter().all(|line| line.chars().count() <= 20),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines.concat(),
+            "kilo/baidu/ernie-5.5-flash-preview:free-1M-txt"
+        );
+        assert!(
+            lines[..lines.len() - 1]
+                .iter()
+                .all(|line| line.ends_with(['/', ':', '-', '_', '.'])),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn unbroken_runs_fall_back_to_a_hard_split() {
+        let lines = wrap_identifier("abcdefghij", 4);
+        assert_eq!(lines, ["abcd", "efgh", "ij"]);
+    }
+
+    #[test]
+    fn wrapped_segments_never_end_in_a_dangling_separator() {
+        let names = ["t_01a29940", "mode unavailable", "no label"].map(str::to_owned);
+        let lines = wrap_tokens(&names, 33);
+        assert!(lines.iter().all(|line| !line.ends_with('·')), "{lines:?}");
+        assert!(
+            lines.iter().all(|line| line.chars().count() <= 33),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines.join(" · ").replace(" ·  · ", " · "),
+            "t_01a29940 · mode unavailable · no label"
+        );
+    }
 }
