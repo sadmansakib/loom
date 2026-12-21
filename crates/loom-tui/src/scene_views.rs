@@ -113,7 +113,8 @@ impl Default for IdleFacts {
         Self {
             tool_call_budget: None,
             wall_budget: None,
-            read_permission: "allowed",
+            // Wireframe: `read 4 on`. Pinned to the built-in read-tool count by a test.
+            read_permission: "5 on",
             write_permission: "ask",
             shell_permission: "ask",
         }
@@ -1302,7 +1303,7 @@ fn draw_palette(frame: &mut Frame<'_>, area: Rect, input: &str, selected: usize,
         )));
     }
     lines.push(Line::from(Span::styled(
-        " ↑↓ move · Tab complete · Enter run · Esc close",
+        " ↑↓ pick · Tab complete · Enter run · Esc dismiss",
         fg(theme::DIM),
     )));
     frame.render_widget(Clear, area);

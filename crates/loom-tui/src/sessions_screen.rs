@@ -16,6 +16,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use crate::glyphs::{Glyph, glyph};
+use crate::labels::{wall_label, when_label};
 use crate::scene_views::glyph_set;
 use crate::theme;
 
@@ -303,10 +304,10 @@ impl SessionsScreen {
 fn status_parts(status: Option<TaskStatus>) -> (&'static str, &'static str) {
     let set = glyph_set();
     match status {
-        Some(TaskStatus::Completed) => (glyph(Glyph::Check, set), "done"),
+        Some(TaskStatus::Completed) => (glyph(Glyph::Check, set), "completed"),
         Some(TaskStatus::Failed) => (glyph(Glyph::Cross, set), "failed"),
         Some(TaskStatus::Cancelled) => (glyph(Glyph::Cancel, set), "cancelled"),
-        Some(TaskStatus::Paused) => (glyph(Glyph::Pending, set), "paused"),
+        Some(TaskStatus::Paused) => (glyph(Glyph::Needs, set), "needs you"),
         Some(TaskStatus::Running) => (glyph(Glyph::Bullet, set), "running"),
         Some(_) => (glyph(Glyph::Pending, set), "unknown"),
         None => (glyph(Glyph::Pending, set), "new"),
@@ -315,26 +316,6 @@ fn status_parts(status: Option<TaskStatus>) -> (&'static str, &'static str) {
 
 fn status_label(status: Option<TaskStatus>) -> &'static str {
     status_parts(status).1
-}
-
-/// UTC `HH:MM` from epoch millis — a relative day is enough here.
-fn clock_label(millis: u64) -> String {
-    let secs = millis / 1000;
-    format!("{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60)
-}
-
-fn wall_label(millis: Option<u64>) -> String {
-    millis.map_or_else(
-        || "—".to_owned(),
-        |millis| {
-            let secs = millis / 1000;
-            if secs >= 3600 {
-                format!("{}h {:02}m", secs / 3600, (secs / 60) % 60)
-            } else {
-                format!("{:02}m {:02}s", (secs / 60) % 60, secs % 60)
-            }
-        },
-    )
 }
 
 /// Draws the sessions modal: filter row, RECENT list, PREVIEW pane,
@@ -398,9 +379,10 @@ pub(crate) fn draw(frame: &mut Frame<'_>, area: Rect, screen: &SessionsScreen) {
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled("FILTER ", Style::default().fg(theme::AMBER)),
+            Span::styled("❯ ", Style::default().fg(theme::AMBER)),
             Span::styled(
                 if screen.filter.is_empty() {
-                    "type to filter by id, prompt, or status"
+                    "type to filter by task, id or status…"
                 } else {
                     &screen.filter
                 },
@@ -413,11 +395,24 @@ pub(crate) fn draw(frame: &mut Frame<'_>, area: Rect, screen: &SessionsScreen) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(58), Constraint::Percentage(42)])
         .split(rows[2]);
-    draw_list(frame, columns[0], screen, &filtered);
+    let left = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(2), Constraint::Length(3)])
+        .split(columns[0]);
+    draw_list(frame, left[0], screen, &filtered);
+    frame.render_widget(
+        Paragraph::new(
+            "Resume opens the transcript. A resumed session keeps its history; \
+             the model it started with stays recorded.",
+        )
+        .style(Style::default().fg(theme::DIM))
+        .wrap(ratatui::widgets::Wrap { trim: true }),
+        left[1],
+    );
     draw_preview(frame, columns[1], screen, &filtered);
     let footer = screen.command.line().unwrap_or_else(|| {
         Line::from(Span::styled(
-            "↑↓ move · Enter resume · [/export] · [/delete] · /new · Esc close",
+            "↑↓ move · Enter resume · /export export NDJSON · /delete delete · Esc close · /new new session",
             Style::default().fg(theme::DIM),
         ))
     });
@@ -437,6 +432,7 @@ fn draw_list(frame: &mut Frame<'_>, area: Rect, screen: &SessionsScreen, filtere
         let row = &screen.rows[*index];
         let (mark, status) = status_parts(row.status);
         let selected = position == screen.selected;
+        let width = usize::from(area.width);
         let id_style = if selected {
             Style::default()
                 .fg(theme::IVORY)
@@ -444,34 +440,56 @@ fn draw_list(frame: &mut Frame<'_>, area: Rect, screen: &SessionsScreen, filtere
         } else {
             Style::default().fg(theme::DIM)
         };
-        let status_style = if selected {
-            Style::default().fg(theme::AMBER)
-        } else {
-            Style::default().fg(theme::DIM)
+        let status_color = match row.status {
+            Some(TaskStatus::Completed) => theme::SAGE,
+            Some(TaskStatus::Failed) => theme::CORAL,
+            Some(TaskStatus::Cancelled | TaskStatus::Paused | TaskStatus::Running) => theme::AMBER,
+            Some(_) | None => theme::DIM,
         };
+        let set = glyph_set();
+        let marker = glyph(
+            if selected {
+                Glyph::Bullet
+            } else {
+                Glyph::Pending
+            },
+            set,
+        );
+        let left = format!("{marker} {} ", short_id(&row.id));
+        let state = format!("{mark} {status}");
+        let when = when_label(row.started_millis);
+        let gap = width
+            .saturating_sub(left.chars().count() + state.chars().count() + 1 + when.chars().count())
+            .max(1);
         lines.push(Line::from(vec![
-            Span::styled(format!("{mark} {} ", short_id(&row.id)), id_style),
-            Span::styled(status, status_style),
-            Span::styled(
-                format!("  {}", clock_label(row.started_millis)),
-                Style::default().fg(theme::DIM),
-            ),
+            Span::styled(left, id_style),
+            Span::styled(state, Style::default().fg(status_color)),
+            Span::raw(" ".repeat(gap)),
+            Span::styled(when, Style::default().fg(theme::DIM)),
         ]));
-        lines.push(Line::from(Span::styled(
-            format!("  {}", row.prompt),
-            Style::default().fg(theme::IVORY),
-        )));
         let cost = row
             .cost_usd
             .map_or_else(|| "—".to_owned(), |cost| format!("${cost:.4}"));
-        lines.push(Line::from(Span::styled(
-            format!(
-                "  {} turns · {cost} · {}",
-                row.turns,
-                wall_label(row.wall_millis)
-            ),
-            Style::default().fg(theme::DIM),
-        )));
+        let summary = format!(
+            "{} turns · {cost} · {}",
+            row.turns,
+            wall_label(row.wall_millis)
+        );
+        let prompt_room = width.saturating_sub(summary.chars().count() + 4).max(8);
+        let prompt: String = if row.prompt.chars().count() > prompt_room {
+            let kept: String = row.prompt.chars().take(prompt_room - 1).collect();
+            format!("{kept}…")
+        } else {
+            row.prompt.clone()
+        };
+        let gap = width
+            .saturating_sub(2 + prompt.chars().count() + summary.chars().count())
+            .max(1);
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {prompt}"), Style::default().fg(theme::IVORY)),
+            Span::raw(" ".repeat(gap)),
+            Span::styled(summary, Style::default().fg(theme::DIM)),
+        ]));
     }
     frame.render_widget(Paragraph::new(lines), area);
 }
@@ -487,7 +505,13 @@ fn draw_preview(frame: &mut Frame<'_>, area: Rect, screen: &SessionsScreen, filt
         Some(preview) => vec![
             Line::from(vec![
                 Span::styled("status  ", amber),
-                Span::styled(status_label(selected_status), ivory),
+                Span::styled(
+                    match selected_status {
+                        Some(TaskStatus::Completed) => "success",
+                        other => status_label(other),
+                    },
+                    ivory,
+                ),
             ]),
             Line::from(vec![
                 Span::styled("model   ", amber),
@@ -512,9 +536,12 @@ fn draw_preview(frame: &mut Frame<'_>, area: Rect, screen: &SessionsScreen, filt
             ]),
             Line::from(vec![
                 Span::styled("events     ", amber),
-                Span::styled(preview.events.to_string(), ivory),
+                Span::styled(
+                    crate::labels::thousands(u64::try_from(preview.events).unwrap_or(u64::MAX)),
+                    ivory,
+                ),
             ]),
-            Line::from(Span::styled("answer", amber)),
+            Line::from(Span::styled("LAST ANSWER", amber)),
             Line::from(Span::styled(
                 if preview.last_answer.is_empty() {
                     "—"
@@ -523,7 +550,7 @@ fn draw_preview(frame: &mut Frame<'_>, area: Rect, screen: &SessionsScreen, filt
                 },
                 ivory,
             )),
-            Line::from(Span::styled("files", amber)),
+            Line::from(Span::styled("FILES", amber)),
             Line::from(Span::styled(
                 preview
                     .files
@@ -560,7 +587,7 @@ fn short_id(id: &str) -> &str {
 
 /// (first visible row, end) so the cursor stays in view.
 fn list_window(count: usize, selected: usize, height: usize) -> (usize, usize) {
-    let per_row = 3;
+    let per_row = 2;
     let visible = (height / per_row).max(1);
     if count <= visible {
         return (0, count);
@@ -768,5 +795,17 @@ mod tests {
         assert!(text.contains("done in three turns"));
         assert!(text.contains("src/main.rs"));
         assert!(text.contains("Enter resume"));
+        // Wireframe elements: status words, start label, footnote, headings.
+        for needle in [
+            "✓ completed",
+            "✗ failed",
+            "00:00".replace("00:00", "01:05").as_str(),
+            "LAST ANSWER",
+            "FILES",
+            "Resume opens the transcript",
+            "/delete delete",
+        ] {
+            assert!(text.contains(needle), "missing {needle}");
+        }
     }
 }

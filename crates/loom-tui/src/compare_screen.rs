@@ -21,6 +21,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use crate::glyphs::GlyphSet;
+use crate::labels::wall_label;
 use crate::picker::ModelPricing;
 use crate::recent::first_line;
 use crate::theme;
@@ -237,14 +238,6 @@ pub(crate) fn status_label(status: Option<TaskStatus>) -> &'static str {
         Some(TaskStatus::Paused) => "paused",
         Some(TaskStatus::Running) => "running",
         Some(_) => "ended",
-    }
-}
-
-fn wall_label(millis: Option<u64>) -> String {
-    match millis {
-        None => "—".into(),
-        Some(ms) if ms < 3_600_000 => format!("{}m {:02}s", ms / 60_000, (ms % 60_000) / 1000),
-        Some(ms) => format!("{}h {:02}m", ms / 3_600_000, (ms % 3_600_000) / 60_000),
     }
 }
 
@@ -519,6 +512,7 @@ fn blocks(fill: u16, filled: char, empty: char) -> String {
         .collect()
 }
 
+#[allow(clippy::too_many_lines)] // one modal: headline, table, sidebar, footnote, footer
 pub(crate) fn draw(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -548,7 +542,9 @@ pub(crate) fn draw(
         .constraints([
             Constraint::Length(1),
             Constraint::Length(1),
+            Constraint::Length(1),
             Constraint::Min(4),
+            Constraint::Length(1),
             Constraint::Length(1),
         ])
         .split(inner);
@@ -556,19 +552,35 @@ pub(crate) fn draw(
     let dim = Style::default().fg(theme::DIM);
     let ivory = Style::default().fg(theme::IVORY);
 
+    // Wireframe headline: what is being compared and how many runs.
+    let shown = screen.filtered().len();
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("FILTER ", amber),
             Span::styled(
                 if screen.filter.is_empty() {
-                    "all runs · type to filter".into()
+                    "All runs".to_owned()
+                } else {
+                    format!("Runs matching “{}”", screen.filter)
+                },
+                ivory.add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" · {shown} of {} runs", screen.rows.len()), dim),
+        ])),
+        rows[0],
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("❯ ", amber),
+            Span::styled(
+                if screen.filter.is_empty() {
+                    "Filter runs, or press / for commands…".into()
                 } else {
                     screen.filter.clone()
                 },
                 if screen.filter.is_empty() { dim } else { ivory },
             ),
         ])),
-        rows[0],
+        rows[1],
     );
     // The sidebar needs room for its labels; below that the table owns the
     // full modal. This is the one screen whose header is part of the table.
@@ -577,15 +589,15 @@ pub(crate) fn draw(
         Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Min(50), Constraint::Length(32)])
-            .split(rows[2])
+            .split(rows[3])
     } else {
         Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(100)])
-            .split(rows[2])
+            .split(rows[3])
     };
     let table_width = body[0].width;
-    frame.render_widget(Paragraph::new(header_line(table_width)), rows[1]);
+    frame.render_widget(Paragraph::new(header_line(table_width)), rows[2]);
 
     frame.render_widget(
         Paragraph::new(table_lines(screen, pricing, table_width, body[0].height)),
@@ -606,7 +618,14 @@ pub(crate) fn draw(
             dim,
         ))
     });
-    frame.render_widget(Paragraph::new(footer), rows[3]);
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            "Every run keeps its NDJSON record. Compare replays nothing and calls no model.",
+            dim,
+        )),
+        rows[4],
+    );
+    frame.render_widget(Paragraph::new(footer), rows[5]);
 }
 
 /// The wireframe's right-hand pane: selected run, baseline delta, filters
@@ -865,6 +884,10 @@ mod tests {
             "EXPORT",
             "comparison",
             "COST VS WALL TIME",
+            "All runs · 1 of 1 runs",
+            "Filter runs, or press / for commands…",
+            "Every run keeps its NDJSON record.",
+            "01:00",
         ] {
             assert!(text.contains(needle), "missing {needle}");
         }

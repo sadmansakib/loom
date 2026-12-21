@@ -11,6 +11,7 @@ mod context_screen;
 mod glyphs;
 mod input;
 mod keys;
+mod labels;
 mod modal;
 mod palette;
 mod picker;

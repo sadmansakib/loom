@@ -11,35 +11,43 @@ pub struct Command {
 pub const COMMANDS: &[Command] = &[
     Command {
         name: "/model",
-        blurb: "pick a model and capabilities",
+        blurb: "pick model, effort, thinking",
     },
     Command {
         name: "/effort",
-        blurb: "set reasoning effort",
-    },
-    Command {
-        name: "/context",
-        blurb: "inspect what the next request will contain",
-    },
-    Command {
-        name: "/tools",
-        blurb: "built-in tools and MCP servers",
+        blurb: "none · low · high · max",
     },
     Command {
         name: "/account",
-        blurb: "providers, keys, and the active account",
+        blurb: "switch provider account",
+    },
+    Command {
+        name: "/sessions",
+        blurb: "resume a past session",
+    },
+    Command {
+        name: "/new",
+        blurb: "start a new session",
+    },
+    Command {
+        name: "/context",
+        blurb: "inspect what the model sees",
+    },
+    Command {
+        name: "/tools",
+        blurb: "tools, permissions, MCP",
+    },
+    Command {
+        name: "/copy",
+        blurb: "copy the final answer",
+    },
+    Command {
+        name: "/export",
+        blurb: "run record as NDJSON",
     },
     Command {
         name: "/compare",
         blurb: "recent runs side by side",
-    },
-    Command {
-        name: "/sessions",
-        blurb: "browse, resume, export, or delete past sessions",
-    },
-    Command {
-        name: "/new",
-        blurb: "start a fresh session",
     },
     Command {
         name: "/clear",
@@ -56,14 +64,6 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "/retry",
         blurb: "re-run the failed task",
-    },
-    Command {
-        name: "/copy",
-        blurb: "copy the final answer",
-    },
-    Command {
-        name: "/export",
-        blurb: "export this task as NDJSON + manifest",
     },
     Command {
         name: "/reasoning",
@@ -91,7 +91,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "/help",
-        blurb: "keys and help",
+        blurb: "keys and events",
     },
     Command {
         name: "/quit",

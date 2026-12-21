@@ -21,14 +21,14 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use crate::theme;
 
 /// Class of a built-in tool, as the wireframe's table shows it.
-enum Class {
+pub(crate) enum Class {
     Read,
     Write,
     Shell,
 }
 
 /// The built-in registry `build_registry` installs. Keep in sync.
-const BUILT_IN: [(&str, Class); 9] = [
+pub(crate) const BUILT_IN: [(&str, Class); 9] = [
     ("read_file", Class::Read),
     ("list_dir", Class::Read),
     ("search", Class::Read),
@@ -178,12 +178,12 @@ impl ToolsScreen {
 /// the command manifest's policy.
 fn permission(name: &str, writes_allowed: bool) -> &'static str {
     match BUILT_IN.iter().find(|(tool, _)| *tool == name) {
-        Some((_, Class::Read)) => "allowed",
+        Some((_, Class::Read)) => "ask never",
         Some((_, Class::Write)) => {
             if writes_allowed {
                 "allowed (saved)"
             } else {
-                "ask each time"
+                "ask"
             }
         }
         Some((_, Class::Shell)) => "manifest policy",
@@ -291,10 +291,18 @@ pub(crate) fn draw(frame: &mut Frame<'_>, area: Rect, screen: &ToolsScreen) {
     ])];
     for (index, (name, class)) in BUILT_IN.iter().enumerate() {
         let selected = index == screen.selected;
+        // Wireframe: ✓ for tools that never ask, ◇ ("needs you") for the
+        // ones that do; ◆ stays the brand mark.
+        let set = crate::scene_views::glyph_set();
         let (glyph, color) = match class {
-            Class::Read => ("●", theme::SAGE),
-            Class::Write => ("◆", theme::AMBER),
-            Class::Shell => ("◆", theme::VIOLET),
+            Class::Read => (
+                crate::glyphs::glyph(crate::glyphs::Glyph::Check, set),
+                theme::SAGE,
+            ),
+            Class::Write | Class::Shell => (
+                crate::glyphs::glyph(crate::glyphs::Glyph::Needs, set),
+                theme::AMBER,
+            ),
         };
         let label = match class {
             Class::Read => "read",
@@ -519,7 +527,7 @@ mod tests {
             "BUILT-IN",
             "read_file",
             "write_file",
-            "ask each time",
+            "ask never",
             "manifest policy",
             "MCP SERVERS",
             "github",
@@ -532,6 +540,18 @@ mod tests {
         ] {
             assert!(text.contains(needle), "missing {needle}");
         }
+    }
+
+    #[test]
+    fn idle_sidebar_read_count_matches_the_built_in_read_tools() {
+        let reads = BUILT_IN
+            .iter()
+            .filter(|(_, class)| matches!(class, Class::Read))
+            .count();
+        assert_eq!(
+            crate::scene_views::IdleFacts::default().read_permission,
+            format!("{reads} on")
+        );
     }
 
     #[test]
