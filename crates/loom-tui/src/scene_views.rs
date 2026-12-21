@@ -14,6 +14,7 @@ mod failure_cards;
 pub(crate) mod sidebar;
 mod thread;
 mod thread_live;
+mod wrap;
 
 use sidebar::{draw_runtime_sidebar, draw_scene_sidebar};
 use thread::draw_reducer_thread;
@@ -2894,7 +2895,7 @@ mod tests {
         let mut lines: Vec<Line<'static>> = (0..12).map(|_| Line::from("filler")).collect();
         lines.push(Line::from("aaaa bbbb cccc ddddd"));
         terminal
-            .draw(|frame| render_thread_scrolled(frame, frame.area(), lines, 0))
+            .draw(|frame| render_thread_scrolled(frame, frame.area(), &lines, 0))
             .unwrap();
         let text = terminal
             .backend()

@@ -228,6 +228,12 @@ struct TuiPrefs {
     account: Option<String>,
 }
 
+/// Where submitted prompts are remembered between runs, one JSON string
+/// per line, so Up recalls earlier sessions' prompts too.
+fn prompt_history_path() -> PathBuf {
+    loom_core::paths::config_dir().join("prompt-history.jsonl")
+}
+
 fn prefs_path() -> PathBuf {
     loom_core::paths::config_dir().join("tui.json")
 }
@@ -448,7 +454,7 @@ async fn run_interactive(
         return Ok(());
     }
     let mut reducer = Reducer::default();
-    let mut input = PromptEditor::default();
+    let mut input = PromptEditor::with_persistent_history(&prompt_history_path());
     let file_index = workspace_files(&config.workspace);
     let mut recent: Vec<recent::RecentSession> = Vec::new();
     // The recent hint full-loads up to RECENT_LIMIT sessions; keep that off
@@ -480,6 +486,8 @@ async fn run_interactive(
     // `a` at the approval prompt allows writes until this TUI exits.
     let session_allow = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut pending_approval: Option<approval::Request> = None;
+    // When the pending prompt appeared; answers wait out a short grace period.
+    let mut approval_shown_at = std::time::Instant::now();
     let mut palette_selected = 0_usize;
     let mut redraw = false;
     let mut notice: Option<String> = None;
@@ -769,6 +777,7 @@ async fn run_interactive(
                         if let Some(request) = request {
                             reducer.note_event(format!("ApprovalRequested {}", request.label()));
                             pending_approval = Some(request);
+                            approval_shown_at = std::time::Instant::now();
                         }
                     }
                     result = &mut run => {
@@ -842,11 +851,15 @@ async fn run_interactive(
                             matches!(pending_approval, Some(approval::Request::Write { .. }));
                         let pending_is_ask =
                             matches!(pending_approval, Some(approval::Request::Ask { .. }));
+                        // Keys that land in the first moments after the prompt appears were
+                        // almost certainly meant for the composer (the user was mid-word).
+                        let answer = approval::answer_key(
+                            &event,
+                            input.text.is_empty()
+                                && approval_shown_at.elapsed() >= approval::ANSWER_GRACE,
+                        );
                         if pending_is_write
-                            && let Event::Key(crossterm::event::KeyEvent {
-                                code: KeyCode::Char('e'),
-                                ..
-                            }) = &event
+                            && answer == Some('e')
                             && let Some(approval::Request::Write {
                                 path,
                                 content,
@@ -857,16 +870,16 @@ async fn run_interactive(
                                 Some(edited) => loom_core::tools::WriteDecision::Edit(edited),
                                 None => loom_core::tools::WriteDecision::Decline,
                             };
+                            // The editor owned the screen; our buffer no longer
+                            // matches it, so repaint everything on return.
+                            terminal.clear()?;
                             reducer
                                 .note_event(format!("ApprovalDecided {path} edited"));
                             let _ = reply.send(decision);
                             continue;
                         }
                         if (pending_is_write || pending_is_ask)
-                            && let Event::Key(crossterm::event::KeyEvent {
-                                code: KeyCode::Char(answer),
-                                ..
-                            }) = &event
+                            && let Some(answer) = &answer
                         {
                             if pending_is_write
                                 && let Some(decision) = approval::decision_for_key(*answer)
@@ -3113,6 +3126,7 @@ mod tests {
         let mut text = PromptEditor {
             text: "fix the test".to_owned(),
             cursor: 12,
+            ..PromptEditor::default()
         };
         let mut help = false;
         let mut picker = false;
@@ -3201,6 +3215,7 @@ mod tests {
         let mut editor = PromptEditor {
             text: "inspect @src/li".into(),
             cursor: 15,
+            ..PromptEditor::default()
         };
         editor.complete_file(&root);
         assert_eq!(editor.text, "inspect @src/lib.rs");
@@ -3288,6 +3303,7 @@ mod tests {
         let mut input = PromptEditor {
             text: "first".into(),
             cursor: 5,
+            ..PromptEditor::default()
         };
         let mut help = false;
         let mut picker = false;
@@ -3321,10 +3337,89 @@ mod tests {
     }
 
     #[test]
+    fn readline_chords_edit_the_composer_and_do_not_scroll_the_thread() {
+        let mut input = PromptEditor {
+            text: "alpha beta".into(),
+            cursor: 10,
+            ..PromptEditor::default()
+        };
+        let (mut help, mut picker, mut sidebar, mut quit) = (false, false, false, false);
+        let (mut next, mut display_prompt) = (None, None);
+        let mut reducer = Reducer::default();
+        let mut redraw = false;
+        let (mut thread_scroll, mut sidebar_scroll) = (0usize, 0usize);
+        let mut press = |input: &mut PromptEditor, code, modifiers| {
+            route_event(
+                crossterm::event::Event::Key(KeyEvent::new(code, modifiers)),
+                || Ok(80),
+                (&mut thread_scroll, &mut sidebar_scroll),
+                &mut KeyContext {
+                    input,
+                    workspace: Path::new("."),
+                    help: &mut help,
+                    picker: &mut picker,
+                    sidebar: &mut sidebar,
+                    quit: &mut quit,
+                    pending_task: &mut next,
+                    pending_display_prompt: &mut display_prompt,
+                    control: None,
+                    reducer: &mut reducer,
+                    redraw: &mut redraw,
+                },
+            )
+            .unwrap();
+            thread_scroll
+        };
+        press(&mut input, KeyCode::Char('w'), KeyModifiers::CONTROL);
+        assert_eq!(input.text, "alpha ");
+        press(&mut input, KeyCode::Char('a'), KeyModifiers::CONTROL);
+        assert_eq!(input.cursor, 0);
+        press(&mut input, KeyCode::Char('e'), KeyModifiers::CONTROL);
+        assert_eq!(input.cursor, 6);
+        let scrolled = press(&mut input, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert_eq!(input.text, "", "Ctrl-U kills the line instead of scrolling");
+        assert_eq!(scrolled, 0, "the thread did not scroll");
+        // With an empty composer the same chord scrolls, as documented.
+        let scrolled = press(&mut input, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert_eq!(scrolled, 8);
+    }
+
+    #[test]
+    fn up_recalls_earlier_prompts_one_at_a_time() {
+        let mut input = PromptEditor::default();
+        input.remember("first task");
+        input.remember("second task");
+        let (mut help, mut picker, mut sidebar, mut quit) = (false, false, false, false);
+        let (mut next, mut display_prompt) = (None, None);
+        let mut reducer = Reducer::default();
+        let mut redraw = false;
+        for expected in ["second task", "first task"] {
+            handle_key(
+                KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+                &mut KeyContext {
+                    input: &mut input,
+                    workspace: Path::new("."),
+                    help: &mut help,
+                    picker: &mut picker,
+                    sidebar: &mut sidebar,
+                    quit: &mut quit,
+                    pending_task: &mut next,
+                    pending_display_prompt: &mut display_prompt,
+                    control: None,
+                    reducer: &mut reducer,
+                    redraw: &mut redraw,
+                },
+            );
+            assert_eq!(input.text, expected);
+        }
+    }
+
+    #[test]
     fn bracketed_paste_inserts_multiline_text_without_submitting() {
         let mut input = PromptEditor {
             text: "beforeafter".into(),
             cursor: "before".len(),
+            ..PromptEditor::default()
         };
 
         input.insert_paste("one\r\ntwo\rthree\u{1b}four");

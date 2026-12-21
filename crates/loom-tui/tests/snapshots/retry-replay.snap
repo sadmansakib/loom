@@ -146,10 +146,10 @@
 [Reset/Rgb(22, 18, 16)/NONE]  [Rgb(227, 168, 87)/Rgb(22, 18, 16)/BOLD]◆ loom[Reset/Rgb(22, 18, 16)/NONE]   [Rgb(227, 168, 87)/Rgb(22, 18, 16)/NONE]                         retrying 3 / 4 · turn 1 · cost —
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]❯ [Rgb(233, 227, 215)/Rgb(18, 16, 14)/BOLD]Explain how the DeepSeek adapter normalizes finish reasons.
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]● [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]turn 1[Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]  ↻ retry 3 / 4[Rgb(42, 36, 28)/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]nothing from failed attempts is
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]committed
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]committed
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 1 · discarded ~55 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]transport
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 2 · discarded ~0 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]overloaded[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] · HTTP
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]⠇ attempt 3 · [Rgb(227, 168, 87)/Rgb(18, 16, 14)/BOLD]waiting 4.6 s[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] (backoff 8.0 s ±25%)
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]    [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]────────────────────────────────────────────────────────────
 
@@ -171,10 +171,10 @@
 [Reset/Rgb(22, 18, 16)/NONE]  [Rgb(227, 168, 87)/Rgb(22, 18, 16)/BOLD]# loom[Reset/Rgb(22, 18, 16)/NONE]   [Rgb(227, 168, 87)/Rgb(22, 18, 16)/NONE]                         retrying 3 / 4 · turn 1 · cost —
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]❯ [Rgb(233, 227, 215)/Rgb(18, 16, 14)/BOLD]Explain how the DeepSeek adapter normalizes finish reasons.
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]● [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]turn 1[Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]  ↻ retry 3 / 4[Rgb(42, 36, 28)/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]nothing from failed attempts is
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]committed
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]committed
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 1 · discarded ~55 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]transport
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 2 · discarded ~0 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]overloaded[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] · HTTP
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]⠇ attempt 3 · [Rgb(227, 168, 87)/Rgb(18, 16, 14)/BOLD]waiting 4.6 s[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] (backoff 8.0 s ±25%)
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]    [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]────────────────────────────────────────────────────────────
 
@@ -340,10 +340,10 @@
 [Reset/Rgb(22, 18, 16)/NONE]  [Rgb(227, 168, 87)/Rgb(22, 18, 16)/BOLD]◆ loom[Reset/Rgb(22, 18, 16)/NONE]   [Rgb(227, 168, 87)/Rgb(22, 18, 16)/NONE]                         retrying 3 / 4 · turn 1 · cost —
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]❯ [Rgb(233, 227, 215)/Rgb(18, 16, 14)/BOLD]Explain how the DeepSeek adapter normalizes finish reasons.
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]● [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]turn 1[Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]  ↻ retry 3 / 4[Rgb(42, 36, 28)/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]nothing from failed attempts is
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]committed
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]committed
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 1 · discarded ~55 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]transport
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 2 · discarded ~0 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]overloaded[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] · HTTP
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]⠇ attempt 3 · [Rgb(227, 168, 87)/Rgb(18, 16, 14)/BOLD]waiting 3.1 s[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] (backoff 8.0 s ±25%)
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]    ────────────────────[Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]────────────────────────────────────────
 
@@ -365,10 +365,10 @@
 [Reset/Rgb(22, 18, 16)/NONE]  [Rgb(227, 168, 87)/Rgb(22, 18, 16)/BOLD]# loom[Reset/Rgb(22, 18, 16)/NONE]   [Rgb(227, 168, 87)/Rgb(22, 18, 16)/NONE]                         retrying 3 / 4 · turn 1 · cost —
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]❯ [Rgb(233, 227, 215)/Rgb(18, 16, 14)/BOLD]Explain how the DeepSeek adapter normalizes finish reasons.
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]● [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]turn 1[Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]  ↻ retry 3 / 4[Rgb(42, 36, 28)/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]nothing from failed attempts is
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]committed
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]committed
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 1 · discarded ~55 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]transport
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 2 · discarded ~0 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]overloaded[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] · HTTP
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]⠇ attempt 3 · [Rgb(227, 168, 87)/Rgb(18, 16, 14)/BOLD]waiting 3.1 s[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] (backoff 8.0 s ±25%)
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]    ────────────────────[Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]────────────────────────────────────────
 
@@ -534,10 +534,10 @@
 [Reset/Rgb(22, 18, 16)/NONE]  [Rgb(227, 168, 87)/Rgb(22, 18, 16)/BOLD]◆ loom[Reset/Rgb(22, 18, 16)/NONE]   [Rgb(227, 168, 87)/Rgb(22, 18, 16)/NONE]                  streaming · attempt 3 · turn 1 · cost —
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]❯ [Rgb(233, 227, 215)/Rgb(18, 16, 14)/BOLD]Explain how the DeepSeek adapter normalizes finish reasons.
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]● [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]turn 1[Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]  ⠇ streaming · attempt 3[Rgb(42, 36, 28)/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]provisional · discarded on
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]retry
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]retry
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 1 · discarded ~55 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]transport
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 2 · discarded ~0 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]overloaded[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] · HTTP
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503
 
 
 
@@ -559,10 +559,10 @@
 [Reset/Rgb(22, 18, 16)/NONE]  [Rgb(227, 168, 87)/Rgb(22, 18, 16)/BOLD]# loom[Reset/Rgb(22, 18, 16)/NONE]   [Rgb(227, 168, 87)/Rgb(22, 18, 16)/NONE]                  streaming · attempt 3 · turn 1 · cost —
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]❯ [Rgb(233, 227, 215)/Rgb(18, 16, 14)/BOLD]Explain how the DeepSeek adapter normalizes finish reasons.
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]● [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]turn 1[Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]  ⠇ streaming · attempt 3[Rgb(42, 36, 28)/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]provisional · discarded on
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]retry
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]retry
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 1 · discarded ~55 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]transport
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 2 · discarded ~0 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]overloaded[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] · HTTP
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503
 
 
 
@@ -729,11 +729,11 @@
 [Reset/Rgb(18, 16, 14)/NONE]                                                                   [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]│
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]│ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]● [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]turn 2[Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]  ✗[Rgb(238, 130, 114)/Rgb(18, 16, 14)/BOLD] failed · Retries exhausted[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]                       [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]│
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 1 · discarded ~0 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]overloaded[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] · HTTP[Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]│
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503[Reset/Rgb(18, 16, 14)/NONE]                                                              [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]│
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503[Reset/Rgb(18, 16, 14)/NONE]                                                            [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]│
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 2 · discarded ~0 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]overloaded[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] · HTTP[Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]█
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503[Reset/Rgb(18, 16, 14)/NONE]                                                              [Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]█
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503[Reset/Rgb(18, 16, 14)/NONE]                                                            [Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]█
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 3 · discarded ~0 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]overloaded[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] · HTTP[Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]█
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503[Reset/Rgb(18, 16, 14)/NONE]                                                              [Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]█
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503[Reset/Rgb(18, 16, 14)/NONE]                                                            [Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]█
 [Reset/Rgb(18, 16, 14)/NONE]                                                                   [Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]█
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]┌────────────────────────────────────────────────────────────────┐
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]│[Rgb(238, 130, 114)/Rgb(18, 16, 14)/BOLD]✗ Retries exhausted overloaded ×4[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] HTTP 503[Reset/Rgb(18, 16, 14)/NONE]                      [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]│
@@ -754,11 +754,11 @@
 [Reset/Rgb(18, 16, 14)/NONE]                                                                   [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]│
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]│ [Rgb(227, 168, 87)/Rgb(18, 16, 14)/NONE]● [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]turn 2[Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]  ✗[Rgb(238, 130, 114)/Rgb(18, 16, 14)/BOLD] failed · Retries exhausted[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]                       [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]│
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 1 · discarded ~0 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]overloaded[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] · HTTP[Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]│
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503[Reset/Rgb(18, 16, 14)/NONE]                                                              [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]│
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503[Reset/Rgb(18, 16, 14)/NONE]                                                            [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]│
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 2 · discarded ~0 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]overloaded[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] · HTTP[Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]█
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503[Reset/Rgb(18, 16, 14)/NONE]                                                              [Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]█
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503[Reset/Rgb(18, 16, 14)/NONE]                                                            [Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]█
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]↻ attempt 3 · discarded ~0 reasoning tokens · [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]overloaded[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] · HTTP[Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]█
-[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503[Reset/Rgb(18, 16, 14)/NONE]                                                              [Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]█
+[Reset/Rgb(18, 16, 14)/NONE]  [Rgb(90, 74, 44)/Rgb(18, 16, 14)/NONE]┊ [Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE]503[Reset/Rgb(18, 16, 14)/NONE]                                                            [Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]█
 [Reset/Rgb(18, 16, 14)/NONE]                                                                   [Rgb(140, 107, 51)/Rgb(18, 16, 14)/NONE]█
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]┌────────────────────────────────────────────────────────────────┐
 [Reset/Rgb(18, 16, 14)/NONE]  [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]│[Rgb(238, 130, 114)/Rgb(18, 16, 14)/BOLD]✗ Retries exhausted overloaded ×4[Rgb(154, 146, 133)/Rgb(18, 16, 14)/NONE] HTTP 503[Reset/Rgb(18, 16, 14)/NONE]                      [Rgb(238, 130, 114)/Rgb(18, 16, 14)/NONE]│

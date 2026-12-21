@@ -125,6 +125,32 @@ pub fn ask_decision_for_key(key: char) -> Option<bool> {
     }
 }
 
+/// Keys pressed this soon after a prompt appears are not answers: the user
+/// was most likely typing a message when it popped up.
+pub const ANSWER_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The approval answer a terminal event carries, if it may carry one.
+///
+/// Answers are single plain keys, so they only count while the composer is
+/// empty: once the user has started typing (a prompt queued for the next
+/// turn), every letter is text, never `y`, `a`, `n` or `e`. Chorded keys
+/// (Ctrl/Alt) are never answers.
+pub fn answer_key(event: &crossterm::event::Event, composer_empty: bool) -> Option<char> {
+    use crossterm::event::{Event, KeyCode, KeyModifiers};
+    if !composer_empty {
+        return None;
+    }
+    if let Event::Key(key) = event
+        && !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+        && let KeyCode::Char(answer) = key.code
+    {
+        return Some(answer);
+    }
+    None
+}
+
 /// Opens the proposed body in `$EDITOR` and returns the saved text.
 ///
 /// The terminal leaves raw mode and the alternate screen for the editor, then
@@ -151,6 +177,25 @@ pub fn edit_proposal(content: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answer_keys_only_count_while_the_composer_is_empty_and_unchorded() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        let key = |code, modifiers| Event::Key(KeyEvent::new(code, modifiers));
+        let y = key(KeyCode::Char('y'), KeyModifiers::NONE);
+        assert_eq!(answer_key(&y, true), Some('y'));
+        assert_eq!(
+            answer_key(&y, false),
+            None,
+            "typing a prompt is not an answer"
+        );
+        let ctrl_y = key(KeyCode::Char('y'), KeyModifiers::CONTROL);
+        assert_eq!(answer_key(&ctrl_y, true), None);
+        assert_eq!(
+            answer_key(&key(KeyCode::Enter, KeyModifiers::NONE), true),
+            None
+        );
+    }
 
     #[test]
     fn keys_map_to_decisions() {

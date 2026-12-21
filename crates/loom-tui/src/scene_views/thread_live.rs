@@ -483,7 +483,7 @@ pub(super) fn draw(
         )));
     }
 
-    thread::render_thread_scrolled_to(frame, area, lines, thread_scroll_back, selected_anchor);
+    thread::render_thread_scrolled_to(frame, area, &lines, thread_scroll_back, selected_anchor);
 }
 
 #[allow(clippy::too_many_arguments)] // one heading line assembled from reducer state

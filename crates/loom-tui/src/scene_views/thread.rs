@@ -423,7 +423,7 @@ pub(super) fn draw_reducer_thread(
     if scene.is_some() {
         render_preview_thread(frame, area, "task thread", lines);
     } else {
-        render_thread_scrolled(frame, area, lines, thread_scroll_back);
+        render_thread_scrolled(frame, area, &lines, thread_scroll_back);
     }
 }
 
@@ -1088,7 +1088,7 @@ pub(super) fn tool_result_lines(
 pub(super) fn render_thread_scrolled(
     frame: &mut Frame<'_>,
     area: Rect,
-    lines: Vec<Line<'_>>,
+    lines: &[Line<'_>],
     thread_scroll_back: usize,
 ) {
     render_thread_scrolled_to(frame, area, lines, thread_scroll_back, None);
@@ -1099,39 +1099,27 @@ pub(super) fn render_thread_scrolled(
 pub(super) fn render_thread_scrolled_to(
     frame: &mut Frame<'_>,
     area: Rect,
-    lines: Vec<Line<'_>>,
+    lines: &[Line<'_>],
     thread_scroll_back: usize,
     anchor: Option<usize>,
 ) {
     let inner_height = usize::from(area.height);
-    let anchor_prefix = anchor
-        .filter(|anchor| *anchor < lines.len())
-        .map(|anchor| lines[..=anchor].to_vec());
-    let paragraph = Paragraph::new(lines)
-        .style(Style::default().bg(theme::BG))
-        .wrap(Wrap { trim: false });
-    // Reserve the last column for the scrollbar. Without the reservation the
-    // paragraph wraps to the full width and the scrollbar paints over the
-    // final character of every full row.
+    // Reserve the last column for the scrollbar. Lines are fitted to the
+    // width they will really get, so rows never overflow by that column.
     let full_width = usize::from(area.width.max(1));
+    let (mut fitted, mut ends) = super::wrap::fit_lines(lines, full_width);
     let mut text_width = full_width;
-    let mut visual_lines = paragraph.line_count(area.width.max(1));
-    let scrollbar = visual_lines > inner_height && area.width > 1;
+    let scrollbar = fitted.len() > inner_height && area.width > 1;
     if scrollbar {
         text_width = full_width.saturating_sub(1).max(1);
-        visual_lines = paragraph.line_count(u16::try_from(text_width).unwrap_or(u16::MAX));
+        (fitted, ends) = super::wrap::fit_lines(lines, text_width);
     }
+    let visual_lines = fitted.len();
+    let paragraph = Paragraph::new(fitted).style(Style::default().bg(theme::BG));
     let max_scroll = visual_lines.saturating_sub(inner_height);
-    let scroll = anchor_prefix.map_or_else(
+    let scroll = anchor.filter(|anchor| *anchor < ends.len()).map_or_else(
         || max_scroll.saturating_sub(thread_scroll_back),
-        |prefix| {
-            let width = u16::try_from(text_width.max(1)).unwrap_or(u16::MAX);
-            Paragraph::new(prefix)
-                .wrap(Wrap { trim: false })
-                .line_count(width)
-                .saturating_sub(3)
-                .min(max_scroll)
-        },
+        |anchor| ends[anchor].saturating_sub(3).min(max_scroll),
     );
     let scroll = u16::try_from(scroll.min(usize::from(u16::MAX))).unwrap_or(u16::MAX);
     let text_area = Rect {

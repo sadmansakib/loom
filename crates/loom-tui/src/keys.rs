@@ -122,8 +122,12 @@ pub(crate) const KEYMAP: &[KeySection] = &[
                 action: "toggle help / model picker (idle)",
             },
             KeyBinding {
-                keys: "Up",
-                action: "recall the last task (idle, empty)",
+                keys: "Up / Down",
+                action: "lines, then prompt history",
+            },
+            KeyBinding {
+                keys: "^A/E/W/K/U",
+                action: "readline edit · Alt-B/F words",
             },
         ],
     },
@@ -241,6 +245,7 @@ pub(crate) const KEYMAP: &[KeySection] = &[
     },
 ];
 
+#[allow(clippy::too_many_lines)] // one flat key table
 pub(crate) fn handle_key(key: KeyEvent, context: &mut KeyContext<'_>) {
     let KeyContext {
         input,
@@ -271,15 +276,24 @@ pub(crate) fn handle_key(key: KeyEvent, context: &mut KeyContext<'_>) {
             }
         }
         (KeyCode::Char('l'), KeyModifiers::CONTROL) => **redraw = true,
-        (KeyCode::Up, _) if control.is_none() && input.text.is_empty() => {
-            if let Some(last) = reducer
-                .task
-                .display_prompts
-                .last()
-                .or(reducer.original_instruction.as_ref())
-            {
-                input.text.clone_from(last);
-                input.cursor = input.text.len();
+        // Up/Down move between lines of a multi-line prompt first; at the
+        // edge, an idle composer walks the prompt history.
+        (KeyCode::Up, _) => {
+            if !input.line_up() && control.is_none() {
+                if let Some(last) = reducer
+                    .task
+                    .display_prompts
+                    .last()
+                    .or(reducer.original_instruction.as_ref())
+                {
+                    input.seed_history(last);
+                }
+                input.history_prev();
+            }
+        }
+        (KeyCode::Down, _) => {
+            if !input.line_down() && control.is_none() {
+                input.history_next();
             }
         }
         (KeyCode::F(1), _) => **help = !**help,
@@ -298,6 +312,7 @@ pub(crate) fn handle_key(key: KeyEvent, context: &mut KeyContext<'_>) {
         (KeyCode::Enter, _) => {
             let message = std::mem::take(&mut input.text);
             input.cursor = 0;
+            input.remember(&message);
             if !message.trim().is_empty() {
                 let original_message = message;
                 let (message, attachments) = expand_file_mentions(&original_message, workspace);
@@ -315,14 +330,24 @@ pub(crate) fn handle_key(key: KeyEvent, context: &mut KeyContext<'_>) {
                 }
             }
         }
+        (KeyCode::Char('u'), KeyModifiers::CONTROL) => input.kill_line_start(),
+        (KeyCode::Char('k'), KeyModifiers::CONTROL) => input.kill_line_end(),
+        (KeyCode::Char('w'), KeyModifiers::CONTROL) | (KeyCode::Backspace, KeyModifiers::ALT) => {
+            input.delete_word_back();
+        }
+        (KeyCode::Char('b'), KeyModifiers::ALT)
+        | (KeyCode::Left, KeyModifiers::ALT | KeyModifiers::CONTROL) => input.word_left(),
+        (KeyCode::Char('f'), KeyModifiers::ALT)
+        | (KeyCode::Right, KeyModifiers::ALT | KeyModifiers::CONTROL) => input.word_right(),
+        (KeyCode::Char('d'), KeyModifiers::ALT) => input.delete_word_forward(),
         (KeyCode::Backspace, _) => {
             input.backspace();
         }
-        (KeyCode::Delete, _) => input.delete(),
+        (KeyCode::Delete, _) | (KeyCode::Char('d'), KeyModifiers::CONTROL) => input.delete(),
         (KeyCode::Left, _) => input.left(),
         (KeyCode::Right, _) => input.right(),
-        (KeyCode::Home, _) => input.line_home(),
-        (KeyCode::End, _) => input.line_end(),
+        (KeyCode::Home, _) | (KeyCode::Char('a'), KeyModifiers::CONTROL) => input.line_home(),
+        (KeyCode::End, _) | (KeyCode::Char('e'), KeyModifiers::CONTROL) => input.line_end(),
         (KeyCode::Char(c), modifiers)
             if !c.is_control()
                 && !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
@@ -376,8 +401,14 @@ pub(crate) fn route_event(
                 *thread_scroll_back = 0;
                 return Ok(());
             }
-            if !update_sidebar_scroll(key, sidebar_scroll_back)
-                && !update_thread_scroll(key, thread_scroll_back)
+            // Ctrl-U / Ctrl-D scroll the thread only while the composer is
+            // empty; with text in it they are the readline kill/delete keys.
+            let editing_chord = !context.input.text.is_empty()
+                && key.modifiers == KeyModifiers::CONTROL
+                && matches!(key.code, KeyCode::Char('u' | 'd'));
+            if editing_chord
+                || (!update_sidebar_scroll(key, sidebar_scroll_back)
+                    && !update_thread_scroll(key, thread_scroll_back))
             {
                 handle_key(key, context);
             } else if key.code == KeyCode::End && key.modifiers == KeyModifiers::CONTROL {
