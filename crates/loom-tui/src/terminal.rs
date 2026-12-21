@@ -142,10 +142,14 @@ pub(crate) fn draw_live(frame: &mut ratatui::Frame<'_>, view: &LiveFrame<'_>) {
             effort: Some(effort),
             // The run profile is enforcement, not a label: read-only
             // opens the engine without mutating tools.
-            task_mode: config.read_only.then_some("read-only"),
-            // TODO(loom-cli): task label and billing period are not
-            // on EngineConfig or the event stream yet; show "unavailable"
-            // rather than inventing benchmark metadata.
+            task_mode: Some(if config.read_only {
+                "read-only"
+            } else {
+                "read-write"
+            }),
+            // The task label and billing period are not on EngineConfig or
+            // the event stream yet; the sidebar omits them rather than
+            // inventing benchmark metadata.
             task_label: None,
             billing_period: None,
             thinking: capabilities.map(

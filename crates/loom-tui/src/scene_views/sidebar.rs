@@ -288,11 +288,11 @@ pub(super) fn draw_runtime_sidebar(
             .map_or_else(|| "?".to_owned(), |limit| limit.to_string());
         vec![task_id.clone(), format!("turn {turn} of {limit}")]
     } else {
-        vec![
-            task_id.clone(),
-            options.task_mode.unwrap_or("mode unavailable").to_owned(),
-            options.task_label.unwrap_or("no label").to_owned(),
-        ]
+        // Facts the run does not have are left out, not shown as "unavailable".
+        std::iter::once(task_id.clone())
+            .chain(options.task_mode.map(str::to_owned))
+            .chain(options.task_label.map(str::to_owned))
+            .collect()
     };
     let mut task_lines = vec![heading("TASK"), {
         let gap = usize::from(content.width)
@@ -873,9 +873,9 @@ fn run_record_lines(
         )
     };
     let mut lines = vec![
-        heading(&format!(
-            "RUN RECORD · {}",
-            options.task_label.unwrap_or("no label")
+        heading(&options.task_label.map_or_else(
+            || "RUN RECORD".to_owned(),
+            |label| format!("RUN RECORD · {label}"),
         )),
         {
             let gap = usize::from(width)
@@ -1628,7 +1628,7 @@ mod wrap_tests {
 
     #[test]
     fn wrapped_segments_never_end_in_a_dangling_separator() {
-        let names = ["t_01a29940", "mode unavailable", "no label"].map(str::to_owned);
+        let names = ["t_01a29940", "read-only", "benchmark B1"].map(str::to_owned);
         let lines = wrap_tokens(&names, 33);
         assert!(lines.iter().all(|line| !line.ends_with('·')), "{lines:?}");
         assert!(
@@ -1637,7 +1637,7 @@ mod wrap_tests {
         );
         assert_eq!(
             lines.join(" · ").replace(" ·  · ", " · "),
-            "t_01a29940 · mode unavailable · no label"
+            "t_01a29940 · read-only · benchmark B1"
         );
     }
 }
