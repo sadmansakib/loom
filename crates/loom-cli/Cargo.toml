@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 loom-core = { workspace = true }
-loom-tui = { path = "../loom-tui" }
+loom-tui = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true, features = ["env"] }
 serde_json = { workspace = true }
