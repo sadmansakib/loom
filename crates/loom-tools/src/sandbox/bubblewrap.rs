@@ -5,19 +5,20 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 impl Sandbox {
     pub(super) fn wrap_bubblewrap(&self, program: &str, args: &[String]) -> (String, Vec<String>) {
-        let wrapper = find_bwrap().unwrap_or_else(|| "bwrap".to_owned());
+        let bwrap = find_bwrap().unwrap_or_else(|| "bwrap".to_owned());
         // Every directory outside the workspace is optional: its absence
         // must not abort the sandbox (see `bubblewrap_argv`).
         let optional: Vec<PathBuf> = self
             .cargo_home
             .iter()
+            .chain(&self.cargo_target_dir)
             .cloned()
             .chain(self.grants.extra_writable.iter().cloned())
             .collect();
         let home = std::env::var_os("HOME").map(|home| home.to_string_lossy().into_owned());
         let protected = self.protected();
         let secrets = self.home_secrets();
-        let wrapped = bubblewrap_argv(
+        let command_line = bubblewrap_argv(
             program,
             args,
             &BubblewrapWritable {
@@ -30,7 +31,7 @@ impl Sandbox {
             self.grants.network,
             home.as_deref(),
         );
-        (wrapper, wrapped)
+        (bwrap, command_line)
     }
 }
 
