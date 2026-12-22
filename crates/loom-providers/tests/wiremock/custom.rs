@@ -15,16 +15,11 @@
 //!   provider-reported cost.
 //!
 //! Shared transport behaviour (SSE decoding, EOF tolerance, timeouts)
-//! is covered by `deepseek_wiremock.rs`; this file stays on what is
+//! is covered by `deepseek.rs`; this file stays on what is
 //! particular to speaking an unspecified vendor's dialect.
 
-// Integration tests sit outside Clippy.toml's allow-*-in-tests reach
-// (rust-clippy#13981); unwrap/expect/panic are correct test behavior.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use futures::StreamExt;
-use loom_kernel::model::{
-    Message, ModelError, ModelEvent, ModelProvider, ModelRequest, ModelResponse, ReasoningEffort,
-};
+use crate::common::{collect, data_event, done_event, expect_completed, sse};
+use loom_kernel::model::{Message, ModelProvider, ModelRequest, ReasoningEffort};
 use loom_providers::{
     CustomConfig, CustomProvider, TimeoutConfig, fetch_custom_catalog, parse_custom_catalog,
 };
@@ -36,34 +31,9 @@ const MODEL: &str = "gateway-model";
 
 fn request_for(model: &str) -> ModelRequest {
     ModelRequest {
-        model: model.into(),
-        messages: vec![Message::User { text: "hi".into() }],
-        tools: vec![],
-        max_tokens: None,
-        temperature: None,
-        stable_prefix_messages: None,
-        context_editing: None,
-        reasoning_effort: None,
         session_id: Some("0192e4c1-7f8a-7abc-8def-0123456789ab".to_owned()),
+        ..ModelRequest::new(model, vec![Message::User { text: "hi".into() }])
     }
-}
-
-fn data_event(payload: &Value) -> String {
-    payload.to_string()
-}
-
-fn sse(events: &[String]) -> String {
-    let mut body = String::new();
-    for event in events {
-        body.push_str("data: ");
-        body.push_str(event);
-        body.push_str("\n\n");
-    }
-    body
-}
-
-fn done() -> String {
-    "[DONE]".into()
 }
 
 /// The OpenAI-shaped catalog most gateways serve, with mixed field
@@ -101,21 +71,6 @@ fn provider_with_catalog(base_url: &str, body: &str) -> CustomProvider {
         catalog,
     )
     .unwrap()
-}
-
-/// Drains a provider stream and returns every event it produced.
-async fn drain(
-    provider: &CustomProvider,
-    request: &ModelRequest,
-) -> Vec<Result<ModelEvent, ModelError>> {
-    provider.stream(request).collect().await
-}
-
-fn expect_completed(events: &[Result<ModelEvent, ModelError>]) -> ModelResponse {
-    match events.last() {
-        Some(Ok(ModelEvent::Completed(response))) => response.clone(),
-        other => panic!("expected a completed response, got {other:?}"),
-    }
 }
 
 #[tokio::test]
@@ -180,7 +135,7 @@ async fn chat_round_trip_assembles_text_usage_and_reported_cost() {
                 data_event(&json!({"id":"1","choices":[{"delta":{"content":"lo"}}]})),
                 data_event(&json!({"id":"1","choices":[{"delta":{},"finish_reason":"stop"}]})),
                 data_event(&json!({"id":"1","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":2,"total_tokens":9,"cost":0.000_011}})),
-                done(),
+                done_event(),
             ])
             .into_bytes(),
             "text/event-stream",
@@ -188,7 +143,7 @@ async fn chat_round_trip_assembles_text_usage_and_reported_cost() {
         .mount(&server)
         .await;
 
-    let events = drain(&provider, &request_for(MODEL)).await;
+    let events = collect(provider.stream(&request_for(MODEL))).await;
     let response = expect_completed(&events);
     assert_eq!(response.message.content, "Hello");
     assert_eq!(
@@ -212,7 +167,7 @@ async fn chat_request_is_the_plain_openai_shape() {
             ResponseTemplate::new(200).set_body_raw(
                 sse(&[
                     data_event(&json!({"choices":[{"delta":{},"finish_reason":"stop"}]})),
-                    done(),
+                    done_event(),
                 ])
                 .into_bytes(),
                 "text/event-stream",
@@ -221,7 +176,7 @@ async fn chat_request_is_the_plain_openai_shape() {
         .mount(&server)
         .await;
 
-    let events = drain(&provider, &request_for(MODEL)).await;
+    let events = collect(provider.stream(&request_for(MODEL))).await;
     expect_completed(&events);
 
     let requests = server.received_requests().await.expect("recorded");
@@ -262,7 +217,7 @@ async fn reasoning_effort_rides_only_reasoning_capable_models() {
             ResponseTemplate::new(200).set_body_raw(
                 sse(&[
                     data_event(&json!({"choices":[{"delta":{},"finish_reason":"stop"}]})),
-                    done(),
+                    done_event(),
                 ])
                 .into_bytes(),
                 "text/event-stream",
@@ -274,13 +229,13 @@ async fn reasoning_effort_rides_only_reasoning_capable_models() {
     // Capable model + a kernel level: forwarded verbatim.
     let mut request = request_for(MODEL);
     request.reasoning_effort = Some(ReasoningEffort::Low);
-    expect_completed(&drain(&provider, &request).await);
+    expect_completed(&collect(provider.stream(&request)).await);
 
     // Incapable model, same level: nothing sent — acceptance is not
     // support.
     let mut request = request_for("bare-model");
     request.reasoning_effort = Some(ReasoningEffort::Low);
-    expect_completed(&drain(&provider, &request).await);
+    expect_completed(&collect(provider.stream(&request)).await);
 
     let requests = server.received_requests().await.expect("recorded");
     assert_eq!(requests.len(), 2);
@@ -314,7 +269,7 @@ async fn config_headers_ride_on_the_wire() {
             ResponseTemplate::new(200).set_body_raw(
                 sse(&[
                     data_event(&json!({"choices":[{"delta":{},"finish_reason":"stop"}]})),
-                    done(),
+                    done_event(),
                 ])
                 .into_bytes(),
                 "text/event-stream",
@@ -323,7 +278,7 @@ async fn config_headers_ride_on_the_wire() {
         .mount(&server)
         .await;
 
-    let events = drain(&provider, &request_for(MODEL)).await;
+    let events = collect(provider.stream(&request_for(MODEL))).await;
     expect_completed(&events);
 
     // Attribution and correlation headers reach the gateway verbatim,
@@ -359,7 +314,7 @@ async fn error_status_bodies_classify_and_excerpt() {
         .mount(&server)
         .await;
 
-    let events = drain(&provider, &request_for(MODEL)).await;
+    let events = collect(provider.stream(&request_for(MODEL))).await;
     match events.last() {
         Some(Err(error)) => {
             assert_eq!(error.kind, loom_kernel::model::ModelErrorKind::RateLimited);

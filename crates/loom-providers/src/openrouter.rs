@@ -23,14 +23,14 @@
 use std::sync::Arc;
 
 use loom_kernel::model::{
-    ModelCapabilities, ModelError, ModelErrorKind, ModelProvider, ModelRequest, ModelStream,
+    ModelCapabilities, ModelErrorKind, ModelProvider, ModelRequest, ModelStream,
 };
 use serde_json::Value;
 
-use crate::http::{TimeoutConfig, body_excerpt, build_client};
+use crate::http::{TimeoutConfig, build_client};
 use crate::openai_wire::{WireOptions, build_request_body};
 use crate::secret::SecretString;
-use crate::wire_stream::{WireEndpoint, stream_endpoint};
+use crate::wire_stream::{Connection, WireEndpoint, default_status_kind, stream_endpoint};
 
 mod catalog;
 pub use catalog::{
@@ -145,22 +145,13 @@ impl OpenRouterProvider {
     pub fn catalog(&self) -> &OpenRouterCatalog {
         &self.catalog
     }
-
-    /// Classifies an HTTP status per the `OpenRouter` error model.
-    ///
-    /// Test-only alias for [`WireEndpoint::classify_status`]; the
-    /// adapter trait is the single implementation.
-    #[cfg(test)]
-    fn classify_status(status: reqwest::StatusCode, body: &str) -> ModelError {
-        <Self as WireEndpoint>::classify_status(status, body)
-    }
 }
 
 /// Whether an error body describes a context-window overflow.
 ///
 /// Shared by every OpenAI-family adapter that classifies 4xx bodies;
 /// custom gateways reuse the same message conventions.
-pub(crate) fn names_context_overflow(body: &str) -> bool {
+fn names_context_overflow(body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
     lower.contains("context length")
         || lower.contains("context_length")
@@ -168,24 +159,33 @@ pub(crate) fn names_context_overflow(body: &str) -> bool {
         || lower.contains("context window")
 }
 
+/// Classifies an HTTP status per the `OpenRouter` error model, which
+/// OpenRouter-format gateways (`custom`) share.
+///
+/// 402 signals exhausted credits and blocks even free models (a
+/// permanent condition the loop must not retry). A 4xx whose body names
+/// a context-length overflow is [`ModelErrorKind::ContextOverflow`], so
+/// the loop can distinguish it from a malformed request.
+pub(crate) fn gateway_status_kind(status: reqwest::StatusCode, body: &str) -> ModelErrorKind {
+    if status.as_u16() == 402 {
+        return ModelErrorKind::QuotaExhausted;
+    }
+    let kind = default_status_kind(status);
+    if kind == ModelErrorKind::InvalidRequest && names_context_overflow(body) {
+        return ModelErrorKind::ContextOverflow;
+    }
+    kind
+}
+
 impl WireEndpoint for OpenRouterProvider {
-    fn name(&self) -> &str {
-        PROVIDER_NAME
-    }
-
-    fn client(&self) -> &reqwest::Client {
-        &self.client
-    }
-
-    fn endpoint_url(&self) -> String {
-        format!(
-            "{}/chat/completions",
-            self.config.base_url.trim_end_matches('/')
-        )
-    }
-
-    fn api_key(&self) -> &str {
-        self.config.api_key.expose()
+    fn connection(&self) -> Connection<'_> {
+        Connection {
+            name: PROVIDER_NAME,
+            client: &self.client,
+            base_url: &self.config.base_url,
+            api_key: self.config.api_key.expose(),
+            timeouts: self.config.timeouts,
+        }
     }
 
     fn request_body(&self, request: &ModelRequest) -> Value {
@@ -210,10 +210,6 @@ impl WireEndpoint for OpenRouterProvider {
             ));
         }
         headers
-    }
-
-    fn timeouts(&self) -> TimeoutConfig {
-        self.config.timeouts
     }
 
     /// `OpenRouter` streams upstream failures as a `finish_reason` of
@@ -246,30 +242,8 @@ impl WireEndpoint for OpenRouterProvider {
         }
     }
 
-    /// Classifies an HTTP status per the `OpenRouter` error model.
-    ///
-    /// 402 signals exhausted credits and blocks even free models (a
-    /// permanent condition the loop must not retry); 429 is the shared
-    /// rate/`free_model_daily_requests` limit and is retryable. A 4xx
-    /// whose body names a context-length overflow is classified as
-    /// [`ModelErrorKind::ContextOverflow`] so the loop can distinguish it
-    /// from a malformed request.
-    fn classify_status(status: reqwest::StatusCode, body: &str) -> ModelError {
-        let mut kind = match status.as_u16() {
-            400 | 404 | 422 => ModelErrorKind::InvalidRequest,
-            401 | 403 => ModelErrorKind::Auth,
-            402 => ModelErrorKind::QuotaExhausted,
-            408 => ModelErrorKind::Transport,
-            429 => ModelErrorKind::RateLimited,
-            503 => ModelErrorKind::Overloaded,
-            _ if status.is_client_error() => ModelErrorKind::InvalidRequest,
-            _ => ModelErrorKind::Server,
-        };
-        if kind == ModelErrorKind::InvalidRequest && names_context_overflow(body) {
-            kind = ModelErrorKind::ContextOverflow;
-        }
-        ModelError::new(kind, format!("HTTP {status}: {}", body_excerpt(body)))
-            .with_http_status(status.as_u16())
+    fn status_kind(status: reqwest::StatusCode, body: &str) -> ModelErrorKind {
+        gateway_status_kind(status, body)
     }
 }
 

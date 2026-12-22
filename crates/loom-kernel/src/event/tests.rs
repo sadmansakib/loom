@@ -5,7 +5,7 @@ use super::{
 };
 use crate::context::{PruneReport, PruneTrigger, PrunedCall, StubReason};
 use crate::id::{SessionId, TaskId};
-use crate::model::{ModelErrorKind, ModelResponse, StopReason, Usage};
+use crate::model::{ModelErrorKind, ModelResponse, Usage};
 use crate::session::TodoItem;
 use crate::transcript::{AssistantMessage, ToolCallId, ToolStatus};
 use std::sync::Arc;
@@ -233,6 +233,7 @@ fn context_progress_serializes_budget_census_and_unbounded_resources() {
             },
             census,
             remaining_budget: remaining,
+            prefix_stable: Some(true),
         },
     };
 
@@ -347,12 +348,7 @@ fn concurrent_emitters_arrive_in_sequence_order() {
 #[test]
 fn envelope_round_trips_through_json() {
     let response = ModelResponse {
-        message: AssistantMessage {
-            content: "done".into(),
-            reasoning: None,
-            tool_calls: Vec::new(),
-            stop_reason: StopReason::EndTurn,
-        },
+        message: AssistantMessage::text("done"),
         usage: Usage {
             input_tokens: 10,
             output_tokens: 5,
@@ -746,12 +742,7 @@ fn status_recorder_tracks_a_task_lifecycle() {
     );
 
     let response = ModelResponse {
-        message: AssistantMessage {
-            content: String::new(),
-            reasoning: None,
-            tool_calls: Vec::new(),
-            stop_reason: StopReason::EndTurn,
-        },
+        message: AssistantMessage::text(""),
         usage: Usage {
             input_tokens: 1,
             output_tokens: 1,

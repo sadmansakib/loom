@@ -5,7 +5,7 @@
 //! pending request and resolves it from a key press.
 
 use loom_core::tools::policy::{AskRequest, AskResolver};
-use loom_core::tools::{WriteApproval, WriteDecision};
+use loom_core::tools::{WriteApproval, WriteDecision, WriteProposal};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
@@ -14,10 +14,8 @@ use tokio::sync::{mpsc, oneshot};
 pub enum Request {
     /// A file write the policy did not pre-approve.
     Write {
-        /// Workspace-relative path the write would touch.
-        path: String,
-        /// Proposed file body, shown in the preview.
-        content: String,
+        /// What would be written, and what the preview shows.
+        proposal: WriteProposal,
         /// Where the operator's answer goes.
         reply: oneshot::Sender<WriteDecision>,
     },
@@ -38,8 +36,17 @@ impl Request {
     /// Short identity for event lines and the status strip.
     pub fn label(&self) -> &str {
         match self {
-            Request::Write { path, .. } => path,
+            Request::Write { proposal, .. } => &proposal.path,
             Request::Ask { line, .. } => line,
+        }
+    }
+
+    /// Whether the call that asked is gone (timed out or cancelled), so an
+    /// answer would do nothing.
+    pub fn is_abandoned(&self) -> bool {
+        match self {
+            Request::Write { reply, .. } => reply.is_closed(),
+            Request::Ask { reply, .. } => reply.is_closed(),
         }
     }
 }
@@ -53,7 +60,7 @@ pub fn hook(
     requests: mpsc::UnboundedSender<Request>,
     session_allow: Arc<std::sync::atomic::AtomicBool>,
 ) -> WriteApproval {
-    Arc::new(move |path, content| {
+    Arc::new(move |proposal: WriteProposal| {
         let requests = requests.clone();
         let workspace = workspace.clone();
         let session_allow = session_allow.clone();
@@ -65,14 +72,7 @@ pub fn hook(
                 return WriteDecision::Allow;
             }
             let (reply, answer) = oneshot::channel();
-            if requests
-                .send(Request::Write {
-                    path,
-                    content,
-                    reply,
-                })
-                .is_err()
-            {
+            if requests.send(Request::Write { proposal, reply }).is_err() {
                 return WriteDecision::Decline;
             }
             // A dropped reply (loop gone) fails closed to a decline.
@@ -204,6 +204,26 @@ mod tests {
         assert_eq!(decision_for_key('x'), None);
     }
 
+    fn proposal() -> WriteProposal {
+        WriteProposal {
+            path: "a.txt".to_owned(),
+            content: "body".to_owned(),
+            ..WriteProposal::default()
+        }
+    }
+
+    #[test]
+    fn a_request_is_abandoned_once_its_call_is_gone() {
+        let (reply, answer) = oneshot::channel();
+        let request = Request::Write {
+            proposal: proposal(),
+            reply,
+        };
+        assert!(!request.is_abandoned());
+        drop(answer);
+        assert!(request.is_abandoned());
+    }
+
     #[tokio::test]
     async fn dropped_loop_declines_instead_of_hanging() {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -212,7 +232,7 @@ mod tests {
             std::env::temp_dir().join("loom-approval-test-ws"),
             tx,
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        )("a.txt".to_string(), "body".to_string())
+        )(proposal())
         .await;
         assert_eq!(decision, WriteDecision::Decline);
     }
@@ -225,7 +245,7 @@ mod tests {
             std::env::temp_dir().join("loom-approval-test-ws"),
             tx,
             allow,
-        )("a.txt".to_string(), "body".to_string())
+        )(proposal())
         .await;
         assert_eq!(decision, WriteDecision::Allow);
     }

@@ -1,6 +1,8 @@
 use super::*;
-use loom_kernel::tool::{Tool, ToolContext};
+use crate::approval::{WriteApproval, WriteDecision, WriteProposal};
+use loom_kernel::tool::{Tool, ToolContext, ToolError};
 use std::fmt::Write as _;
+use std::sync::{Arc, Mutex};
 
 fn ctx_for(root: &std::path::Path) -> ToolContext {
     ToolContext::new(
@@ -513,4 +515,72 @@ fn a_batch_declares_every_written_path_once() {
             .iter()
             .all(|touch| matches!(touch.access, loom_kernel::tool::PathAccess::Write))
     );
+}
+
+// ---- operator approval ----
+
+/// Declines a change to `declined`, allows the rest, and records what it
+/// was asked.
+fn gated(declined: &'static str) -> (ReplaceSymbolTool, Arc<Mutex<Vec<WriteProposal>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&asked);
+    let approval: WriteApproval = Arc::new(move |proposal| {
+        let decision = if proposal.path == declined {
+            WriteDecision::Decline
+        } else {
+            WriteDecision::Allow
+        };
+        log.lock().expect("log").push(proposal);
+        Box::pin(async move { decision })
+    });
+    (ReplaceSymbolTool::default().with_approval(approval), asked)
+}
+
+#[tokio::test]
+async fn an_approved_symbol_change_shows_the_old_and_new_definition() {
+    let (_guard, root) = temp_root();
+    std::fs::write(root.join("a.rs"), "fn one() {}\nfn two() {}\n").expect("write");
+    let (tool, asked) = gated("");
+    let args = serde_json::json!({
+        "path": "a.rs", "name_path": "two", "body": "fn two() { one() }"
+    });
+    assert!(tool.requires_approval(&args));
+    tool.call(args, &ctx_for(&root)).await.expect("allowed");
+    let written = "fn one() {}\nfn two() { one() }\n";
+    assert_eq!(
+        *asked.lock().expect("log"),
+        [WriteProposal {
+            path: "a.rs".to_owned(),
+            content: written.to_owned(),
+            replacements: vec![("fn two() {}".to_owned(), "fn two() { one() }".to_owned())],
+            ..WriteProposal::default()
+        }]
+    );
+    let text = std::fs::read_to_string(root.join("a.rs")).expect("read");
+    assert_eq!(text, written);
+}
+
+#[tokio::test]
+async fn declining_a_later_symbol_change_keeps_the_earlier_one_and_says_so() {
+    let (_guard, root) = temp_root();
+    for name in ["a.rs", "b.rs"] {
+        std::fs::write(root.join(name), "fn one() {}\n").expect("write");
+    }
+    let (tool, _) = gated("b.rs");
+    let args = serde_json::json!({"changes": [
+        {"path": "a.rs", "name_path": "one", "body": "fn one() { a() }"},
+        {"path": "b.rs", "name_path": "one", "body": "fn one() { b() }"},
+    ]});
+    let err = tool
+        .call(args, &ctx_for(&root))
+        .await
+        .expect_err("declined");
+    assert!(matches!(err, ToolError::Declined(_)), "{err}");
+    assert!(
+        err.to_string().contains("1 earlier change(s) were applied"),
+        "{err}"
+    );
+    let read = |name| std::fs::read_to_string(root.join(name)).expect("read");
+    assert_eq!(read("a.rs"), "fn one() { a() }\n");
+    assert_eq!(read("b.rs"), "fn one() {}\n");
 }

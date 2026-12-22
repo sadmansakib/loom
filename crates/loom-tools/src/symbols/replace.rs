@@ -1,3 +1,7 @@
+use crate::approval::{
+    APPROVAL_TIMEOUT, WriteApproval, WriteProposal, blocking, ensure_unchanged, operator_edit_note,
+    resolve_approval,
+};
 use crate::budget::ToolBudgets;
 use crate::confinement::{resolve_within, workspace_relative};
 use futures::future::BoxFuture;
@@ -6,7 +10,7 @@ use loom_kernel::tool::{
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use super::{
@@ -21,10 +25,24 @@ use super::{
 /// Rewrites one symbol's definition by name-path — the one-call
 /// replacement for the read→edit chain when the change is "rewrite this
 /// function".
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct ReplaceSymbolTool {
     /// Output budgets (item 20.2): the replaced-definition echo head.
     pub(crate) budgets: ToolBudgets,
+    /// Operator approval before anything touches disk. `None` writes
+    /// unattended.
+    approval: Option<WriteApproval>,
+}
+
+impl std::fmt::Debug for ReplaceSymbolTool {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `dyn Fn` has no `Debug`; report only whether a gate is attached.
+        formatter
+            .debug_struct("ReplaceSymbolTool")
+            .field("budgets", &self.budgets)
+            .field("approval", &self.approval.is_some())
+            .finish()
+    }
 }
 
 impl ReplaceSymbolTool {
@@ -33,6 +51,13 @@ impl ReplaceSymbolTool {
     #[must_use]
     pub fn with_budgets(mut self, budgets: ToolBudgets) -> Self {
         self.budgets = budgets;
+        self
+    }
+
+    /// Attaches the operator approval gate for symbol rewrites.
+    #[must_use]
+    pub fn with_approval(mut self, approval: WriteApproval) -> Self {
+        self.approval = Some(approval);
         self
     }
 }
@@ -118,6 +143,14 @@ impl Tool for ReplaceSymbolTool {
         false
     }
 
+    fn requires_approval(&self, _input: &serde_json::Value) -> bool {
+        self.approval.is_some()
+    }
+
+    fn timeout(&self) -> Option<std::time::Duration> {
+        self.approval.is_some().then_some(APPROVAL_TIMEOUT)
+    }
+
     fn touched_paths(&self, input: &serde_json::Value) -> Option<Vec<PathTouch>> {
         Some(
             match serde_json::from_value::<ReplaceInput>(input.clone()) {
@@ -168,22 +201,19 @@ impl Tool for ReplaceSymbolTool {
             // instead, because the model wrote every body it sent.
             let mut applied: Vec<(String, String, usize, String)> = Vec::with_capacity(batch.len());
             let mut effects = ToolEffects::none();
+            let mut operator_edited: Vec<String> = Vec::new();
             for change in batch {
-                let root = root.clone();
-                let artifacts = artifacts.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    replace_symbol(
-                        &root,
-                        &change.path,
-                        &change.name_path,
-                        &change.body,
-                        artifacts.as_ref(),
-                    )
-                })
-                .await
-                .map_err(|err| ToolError::Execution(format!("replace task failed: {err}")))?;
-                let (relative, new_text, replaced, matches, before_images) = match result {
+                let result = self.apply(&root, change, artifacts.clone()).await;
+                let (applied_change, before_images) = match result {
                     Ok(value) => value,
+                    // A refusal stays a refusal: the operator's answer is
+                    // recorded from the error kind.
+                    Err(ToolError::Declined(message)) if !applied.is_empty() => {
+                        return Err(ToolError::Declined(format!(
+                            "{message} ({} earlier change(s) were applied)",
+                            applied.len()
+                        )));
+                    }
                     // Stop at the first failure; say what already landed
                     // so the model does not redo it.
                     Err(err) if !applied.is_empty() => {
@@ -194,16 +224,25 @@ impl Tool for ReplaceSymbolTool {
                     }
                     Err(err) => return Err(err),
                 };
-                effects = effects.with_file_written(relative.clone());
+                effects = effects.with_file_written(applied_change.relative.clone());
                 for image in before_images {
                     effects = effects.with_before_image(image);
                 }
-                applied.push((relative, matches.display(), new_text.len(), replaced));
+                if applied_change.operator_edited {
+                    operator_edited.push(applied_change.relative.clone());
+                }
+                applied.push((
+                    applied_change.relative,
+                    applied_change.symbol.display(),
+                    applied_change.new_text.len(),
+                    applied_change.replaced,
+                ));
             }
 
+            let note = operator_edit_note(&operator_edited);
             let content = if let [(relative, display, len, replaced)] = applied.as_slice() {
                 format!(
-                    "replaced {display} in {relative} ({len} byte body); previous \
+                    "replaced {display} in {relative} ({len} byte body){note}; previous \
                      definition started with:\n{}",
                     replaced_head(replaced, head_bytes),
                 )
@@ -215,23 +254,85 @@ impl Tool for ReplaceSymbolTool {
                     })
                     .collect::<Vec<String>>()
                     .join("\n")
+                    + &note
             };
             Ok(ToolOutput::new(content).with_effects(effects))
         })
     }
 }
 
-/// The whole replace pipeline, minus the write: resolves, parses,
-/// matches, splices, and guards. Returns the workspace-relative path,
-/// the candidate text, the replaced original text, the matched
-/// symbol's display, and the tier-2 pre-image of the touched file.
-fn replace_symbol(
+impl ReplaceSymbolTool {
+    /// Applies one change: proposes it in memory, asks the operator when a
+    /// gate is attached, then writes it. Returns what was written and the
+    /// tier-2 pre-image of the touched file.
+    async fn apply(
+        &self,
+        root: &Path,
+        change: SymbolChange,
+        artifacts: Option<std::sync::Arc<dyn loom_kernel::store::ArtifactStore>>,
+    ) -> Result<(SymbolProposal, Vec<BeforeImage>), ToolError> {
+        let task_root = root.to_path_buf();
+        let (mut proposal, body) = blocking(move || {
+            let proposal =
+                propose_symbol(&task_root, &change.path, &change.name_path, &change.body)?;
+            Ok((proposal, change.body))
+        })
+        .await?;
+        if let Some(approval) = &self.approval {
+            let request = WriteProposal {
+                path: proposal.relative.clone(),
+                content: proposal.new_text.clone(),
+                replacements: vec![(proposal.replaced.clone(), body)],
+                ..WriteProposal::default()
+            };
+            if let Some(edited) = resolve_approval(approval, "edit", request).await? {
+                proposal.new_text = edited;
+                proposal.operator_edited = true;
+            }
+        }
+        let gated = self.approval.is_some();
+        let root = root.to_path_buf();
+        blocking(move || {
+            if gated {
+                ensure_unchanged(&root, &proposal.path, &proposal.source)?;
+            }
+            let file = (
+                proposal.path.clone(),
+                std::mem::take(&mut proposal.source),
+                proposal.new_text.clone(),
+            );
+            let (_, before_images) =
+                crate::edit_file::write_touched(&root, &[file], artifacts.as_deref())?;
+            Ok((proposal, before_images))
+        })
+        .await
+    }
+}
+
+/// One symbol replacement computed in memory; nothing is written yet.
+struct SymbolProposal {
+    path: PathBuf,
+    /// `path`, relative to the workspace.
+    relative: String,
+    /// The file as it was read.
+    source: String,
+    /// The file as it will be written.
+    new_text: String,
+    /// The definition being replaced.
+    replaced: String,
+    symbol: Symbol,
+    /// Whether the operator changed `new_text` before approving it.
+    operator_edited: bool,
+}
+
+/// The replace pipeline up to the write: resolves, parses, matches,
+/// splices, and guards.
+fn propose_symbol(
     root: &Path,
     display_path: &str,
     name_path: &str,
     body: &str,
-    artifacts: Option<&std::sync::Arc<dyn loom_kernel::store::ArtifactStore>>,
-) -> Result<(String, String, String, Symbol, Vec<BeforeImage>), ToolError> {
+) -> Result<SymbolProposal, ToolError> {
     let path = resolve_within(root, display_path)?;
     // Symbol splicing mutates the file, so control state is off-limits
     // like any other write.
@@ -290,30 +391,16 @@ fn replace_symbol(
         ))
     })?;
 
-    // Tier-2 rewind capture (roadmap gap 1): the loaded original is
-    // exactly the pre-image of the touched file.
-    let before_images = crate::pre_image::capture_before_image(
-        artifacts.map(|arc| &**arc),
-        &relative,
-        Some(source.as_bytes()),
-    )
-    .into_iter()
-    .collect();
-
-    // Atomic replace (review item 2.3): Serena's two-write version
-    // corrupted files when the process died between delete and
-    // insert; the pre-atomic direct write truncated on crash. The
-    // parent is re-verified confined first (review item 2.2).
-    crate::confinement::verify_parent_within(root, &path)?;
-    crate::atomic::atomic_write(&path, new_text.as_bytes())
-        .map_err(|err| ToolError::Execution(format!("cannot write \"{relative}\": {err}")))?;
-    Ok((
+    let symbol = symbol_from_flat(hit);
+    Ok(SymbolProposal {
+        path,
         relative,
+        source,
         new_text,
         replaced,
-        symbol_from_flat(hit),
-        before_images,
-    ))
+        symbol,
+        operator_edited: false,
+    })
 }
 
 /// Rebuilds a minimal `Symbol` for the result display.

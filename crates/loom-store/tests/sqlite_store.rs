@@ -381,12 +381,7 @@ fn events_round_trip_and_survive_reopening_the_file() {
             task,
             EventKind::ModelCompleted {
                 response: loom_kernel::model::ModelResponse {
-                    message: AssistantMessage {
-                        content: "done".to_owned(),
-                        reasoning: None,
-                        tool_calls: vec![call("call_1", "read_file")],
-                        stop_reason: StopReason::ToolCalls,
-                    },
+                    message: AssistantMessage::calling("done", vec![call("call_1", "read_file")]),
                     usage: loom_kernel::model::Usage {
                         input_tokens: 100,
                         output_tokens: 5,

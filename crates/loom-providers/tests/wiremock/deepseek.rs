@@ -10,14 +10,15 @@
 //! replay when tools are sent), and the liveness/cancellation contract
 //! (drop = request cancelled, stalls = retryable Transport).
 
-// Integration tests sit outside Clippy.toml's allow-*-in-tests reach
-// (rust-clippy#13981); unwrap/expect/panic are correct test behavior.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use std::time::Duration;
 
+use crate::common::{
+    collect, data_event, done_frame, expect_completed, expect_error, joined_text, mount_sse,
+    request, sse,
+};
 use futures::StreamExt;
 use loom_kernel::model::{
-    Message, ModelError, ModelErrorKind, ModelEvent, ModelProvider, ModelRequest, StopReason,
+    Message, ModelErrorKind, ModelEvent, ModelProvider, ModelRequest, StopReason,
 };
 use loom_kernel::tool::ToolSpec;
 use loom_kernel::transcript::{
@@ -76,92 +77,6 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> std::io::Result<()>
     }
 }
 
-/// A minimal user request with no tools.
-fn plain_request() -> ModelRequest {
-    ModelRequest {
-        model: "deepseek-flash".into(),
-        messages: vec![Message::User { text: "hi".into() }],
-        tools: vec![],
-        max_tokens: None,
-        temperature: None,
-        stable_prefix_messages: None,
-        context_editing: None,
-        reasoning_effort: None,
-        session_id: None,
-    }
-}
-
-/// Serializes one chunk payload as a `data:` event body.
-fn data_event(payload: &Value) -> String {
-    payload.to_string()
-}
-
-/// Joins `data:` events into an SSE body.
-fn sse(events: &[String]) -> String {
-    let mut body = String::new();
-    for event in events {
-        body.push_str("data: ");
-        body.push_str(event);
-        body.push_str("\n\n");
-    }
-    body
-}
-
-/// The `[DONE]` terminator event.
-fn done() -> String {
-    "data: [DONE]\n\n".into()
-}
-
-/// Mounts a 200 response streaming the given SSE body.
-async fn mount_sse(server: &MockServer, body: String) {
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .respond_with(
-            // set_body_raw, not insert_header + set_body_string: the
-            // latter's text/plain would override the header, which the
-            // content-type gate rejects.
-            ResponseTemplate::new(200).set_body_raw(body.into_bytes(), "text/event-stream"),
-        )
-        .mount(server)
-        .await;
-}
-
-/// Drains a provider stream to a Vec.
-async fn collect(
-    stream: loom_kernel::model::ModelStream<'_>,
-) -> Vec<Result<ModelEvent, ModelError>> {
-    stream.collect().await
-}
-
-/// The stream must have ended with `Completed`; returns the response.
-fn expect_completed(
-    events: Vec<Result<ModelEvent, ModelError>>,
-) -> loom_kernel::model::ModelResponse {
-    match events.into_iter().last() {
-        Some(Ok(ModelEvent::Completed(response))) => response,
-        other => panic!("expected stream to end with Completed, got {other:?}"),
-    }
-}
-
-/// The stream must have ended with an error; returns it.
-fn expect_error(events: Vec<Result<ModelEvent, ModelError>>) -> ModelError {
-    match events.into_iter().last() {
-        Some(Err(error)) => error,
-        other => panic!("expected stream to end with an error, got {other:?}"),
-    }
-}
-
-/// Concatenates every `TextDelta` payload.
-fn joined_text(events: &[Result<ModelEvent, ModelError>]) -> String {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            Ok(ModelEvent::TextDelta(text)) => Some(text.as_str()),
-            _ => None,
-        })
-        .collect()
-}
-
 #[tokio::test]
 async fn streams_text_deltas_then_completed_end_turn() {
     let server = MockServer::start().await;
@@ -173,15 +88,16 @@ async fn streams_text_deltas_then_completed_end_turn() {
             data_event(&json!({"choices":[{"delta":{},"finish_reason":"stop"}],
                                 "usage":{"prompt_tokens":10,"completion_tokens":5,
                                          "prompt_cache_hit_tokens":4}})),
-        ]) + &done(),
+        ]) + &done_frame(),
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
     assert_eq!(joined_text(&events), "Hello");
-    let response = expect_completed(events);
+    let response = expect_completed(&events);
     assert_eq!(response.message.content, "Hello");
     assert_eq!(response.message.stop_reason, StopReason::EndTurn);
     assert_eq!(response.message.tool_calls.len(), 0);
@@ -201,13 +117,14 @@ async fn streams_reasoning_deltas_and_keeps_reasoning_text() {
             data_event(&json!({"choices":[{"delta":{"content":"answer"}}]})),
             data_event(&json!({"choices":[{"delta":{},"finish_reason":"stop"}],
                                 "usage":{"prompt_tokens":1,"completion_tokens":1}})),
-        ]) + &done(),
+        ]) + &done_frame(),
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
     let reasoning: String = events
         .iter()
         .filter_map(|event| match event {
@@ -216,7 +133,7 @@ async fn streams_reasoning_deltas_and_keeps_reasoning_text() {
         })
         .collect();
     assert_eq!(reasoning, "Thinking…");
-    let response = expect_completed(events);
+    let response = expect_completed(&events);
     let trace = response.message.reasoning.expect("reasoning present");
     assert_eq!(trace.text, "Thinking…");
     assert!(trace.provider_data.is_none());
@@ -243,16 +160,17 @@ async fn merges_tool_call_fragments_into_completed_response() {
                 &json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}],
                                 "usage":{"prompt_tokens":100,"completion_tokens":20}}),
             ),
-        ]) + &done(),
+        ]) + &done_frame(),
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
     // Tool fragments are never streamed: the only event is Completed.
     assert_eq!(events.len(), 1, "no tool deltas may leak: {events:?}");
-    let response = expect_completed(events);
+    let response = expect_completed(&events);
     assert_eq!(response.message.stop_reason, StopReason::ToolCalls);
     let calls = &response.message.tool_calls;
     assert_eq!(calls.len(), 2);
@@ -281,16 +199,17 @@ async fn trailing_junk_after_done_is_ignored() {
         sse(&[
             data_event(&json!({"choices":[{"delta":{"content":"Hi"}}]})),
             data_event(&json!({"choices":[{"delta":{},"finish_reason":"stop"}]})),
-        ]) + &done()
+        ]) + &done_frame()
             + "data: not-json\n\ndata: {\"evil\":true}\n\n",
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
     assert_eq!(joined_text(&events), "Hi");
-    let response = expect_completed(events);
+    let response = expect_completed(&events);
     assert_eq!(response.message.stop_reason, StopReason::EndTurn);
 }
 
@@ -304,14 +223,15 @@ async fn stop_with_calls_normalizes_to_tool_calls() {
                 {"index":0,"id":"call_a","type":"function",
                  "function":{"name":"read_file","arguments":"{}"}}]}}]})),
             data_event(&json!({"choices":[{"delta":{},"finish_reason":"stop"}]})),
-        ]) + &done(),
+        ]) + &done_frame(),
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
-    let response = expect_completed(events);
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
+    let response = expect_completed(&events);
     assert_eq!(response.message.stop_reason, StopReason::ToolCalls);
     assert_eq!(response.message.tool_calls.len(), 1);
 }
@@ -323,14 +243,15 @@ async fn done_without_finish_reason_normalizes_structurally() {
         &server,
         sse(&[data_event(
             &json!({"choices":[{"delta":{"content":"done talking"}}]}),
-        )]) + &done(),
+        )]) + &done_frame(),
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
-    let response = expect_completed(events);
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
+    let response = expect_completed(&events);
     assert_eq!(response.message.stop_reason, StopReason::EndTurn);
 }
 
@@ -348,15 +269,16 @@ async fn stream_ending_without_done_is_retryable_transport() {
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
     assert_eq!(
         joined_text(&events),
         "partial",
         "deltas observed before the close"
     );
-    let error = expect_error(events);
+    let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::Transport);
     assert!(error.is_retryable());
 }
@@ -371,14 +293,15 @@ async fn length_with_partial_args_discards_calls() {
                 {"index":0,"id":"call_a","type":"function",
                  "function":{"name":"read_file","arguments":"{\"path\": \"x.rs"}}]}}]})),
             data_event(&json!({"choices":[{"delta":{},"finish_reason":"length"}]})),
-        ]) + &done(),
+        ]) + &done_frame(),
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
-    let response = expect_completed(events);
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
+    let response = expect_completed(&events);
     assert_eq!(response.message.stop_reason, StopReason::MaxTokens);
     assert!(
         response.message.tool_calls.is_empty(),
@@ -396,17 +319,18 @@ async fn unparseable_args_is_salvaged_not_fatal() {
                 {"index":0,"id":"call_a","type":"function",
                  "function":{"name":"read_file","arguments":"not json"}}]}}]})),
             data_event(&json!({"choices":[{"delta":{},"finish_reason":"stop"}]})),
-        ]) + &done(),
+        ]) + &done_frame(),
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
     // The malformed call is salvaged, not fatal: the stream completes
     // with the call committed as a placeholder the engine refuses to
     // dispatch, so the model can reissue it (2026-10-23 recovery loop).
-    let response = expect_completed(events);
+    let response = expect_completed(&events);
     assert_eq!(response.message.stop_reason, StopReason::ToolCalls);
     let call = &response.message.tool_calls[0];
     assert_eq!(call.id.as_str(), "call_a");
@@ -424,14 +348,15 @@ async fn in_stream_insufficient_system_resource_is_overloaded() {
             data_event(
                 &json!({"choices":[{"delta":{},"finish_reason":"insufficient_system_resource"}]}),
             ),
-        ]) + &done(),
+        ]) + &done_frame(),
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
-    let error = expect_error(events);
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
+    let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::Overloaded);
     assert!(error.is_retryable());
 }
@@ -443,14 +368,15 @@ async fn in_stream_aborted_is_transport() {
         &server,
         sse(&[data_event(
             &json!({"choices":[{"delta":{},"finish_reason":"aborted"}]}),
-        )]) + &done(),
+        )]) + &done_frame(),
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
-    let error = expect_error(events);
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
+    let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::Transport);
     assert!(error.is_retryable());
 }
@@ -464,15 +390,16 @@ async fn keep_alive_comments_are_ignored() {
             data_event(&json!({"choices":[{"delta":{"content":"lo"}}]})),
         ])
         + ": keep-alive\n\n"
-        + &done()
+        + &done_frame()
         + ": keep-alive\n\n";
     mount_sse(&server, body).await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
     assert_eq!(joined_text(&events), "Hello");
-    let response = expect_completed(events);
+    let response = expect_completed(&events);
     assert_eq!(response.message.stop_reason, StopReason::EndTurn);
 }
 
@@ -498,10 +425,11 @@ async fn http_error_status_classification() {
             .mount(&server)
             .await;
 
-        let events =
-            collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-                .await;
-        let error = expect_error(events);
+        let events = collect(
+            provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+        )
+        .await;
+        let error = expect_error(&events);
         assert_eq!(error.kind, kind, "HTTP {status}");
         assert_eq!(error.is_retryable(), retryable, "HTTP {status}");
         assert!(
@@ -528,10 +456,11 @@ async fn non_sse_200_body_is_protocol_error() {
         .mount(&server)
         .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
-    let error = expect_error(events);
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
+    let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::Protocol);
     assert!(!error.is_retryable());
     assert!(
@@ -549,7 +478,7 @@ async fn uppercase_content_type_is_accepted() {
     let body = sse(&[
         data_event(&json!({"choices":[{"delta":{"content":"Hi"}}]})),
         data_event(&json!({"choices":[{"delta":{},"finish_reason":"stop"}]})),
-    ]) + &done();
+    ]) + &done_frame();
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
         .respond_with(
@@ -558,11 +487,12 @@ async fn uppercase_content_type_is_accepted() {
         .mount(&server)
         .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
     assert_eq!(joined_text(&events), "Hi");
-    let response = expect_completed(events);
+    let response = expect_completed(&events);
     assert_eq!(response.message.stop_reason, StopReason::EndTurn);
 }
 
@@ -582,11 +512,12 @@ async fn done_without_blank_line_at_eof_completes() {
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
     assert_eq!(joined_text(&events), "Hi");
-    let response = expect_completed(events);
+    let response = expect_completed(&events);
     assert_eq!(response.message.stop_reason, StopReason::EndTurn);
 }
 
@@ -606,11 +537,12 @@ async fn done_without_newline_at_eof_completes() {
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
     assert_eq!(joined_text(&events), "Hi");
-    let response = expect_completed(events);
+    let response = expect_completed(&events);
     assert_eq!(response.message.stop_reason, StopReason::EndTurn);
 }
 
@@ -631,10 +563,11 @@ async fn pending_event_with_unterminated_done_still_fails_retryably() {
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
-    let error = expect_error(events);
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
+    let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::Transport);
     assert!(error.is_retryable());
 }
@@ -653,10 +586,11 @@ async fn event_truncated_at_eof_still_fails_retryably() {
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
-    let error = expect_error(events);
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
+    let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::Transport);
     assert!(error.is_retryable());
 }
@@ -674,10 +608,11 @@ async fn retry_after_header_is_honoured() {
         .mount(&server)
         .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
-    let error = expect_error(events);
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
+    let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::RateLimited);
     assert_eq!(error.retry_after, Some(Duration::from_secs(7)));
 }
@@ -691,10 +626,13 @@ async fn request_body_shape_and_reasoning_replay() {
         &server,
         sse(&[data_event(
             &json!({"choices":[{"delta":{},"finish_reason":"stop"}]}),
-        )]) + &done(),
+        )]) + &done_frame(),
     )
     .await;
-    collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request())).await;
+    collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
     let requests = server.received_requests().await.expect("captured request");
     let plain_body: Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(plain_body["model"], "deepseek-flash");
@@ -715,7 +653,7 @@ async fn request_body_shape_and_reasoning_replay() {
         &server,
         sse(&[data_event(
             &json!({"choices":[{"delta":{},"finish_reason":"stop"}]}),
-        )]) + &done(),
+        )]) + &done_frame(),
     )
     .await;
     let call = ToolCall {
@@ -757,7 +695,7 @@ async fn request_body_shape_and_reasoning_replay() {
             parameters: json!({"type": "object"}),
         }],
         max_tokens: Some(4096),
-        ..plain_request()
+        ..request("deepseek-flash")
     };
     collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&request)).await;
     let requests = server.received_requests().await.expect("captured request");
@@ -796,9 +734,11 @@ async fn header_stall_is_retryable_transport() {
         idle: Duration::from_secs(5),
         stall: Duration::from_secs(5),
     };
-    let events =
-        collect(provider_at(&format!("http://{addr}"), timeouts).stream(&plain_request())).await;
-    let error = expect_error(events);
+    let events = collect(
+        provider_at(&format!("http://{addr}"), timeouts).stream(&request("deepseek-flash")),
+    )
+    .await;
+    let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::Transport);
     assert!(error.is_retryable());
     assert!(
@@ -840,9 +780,11 @@ async fn idle_stall_is_retryable_transport() {
         idle: Duration::from_millis(100),
         stall: Duration::from_secs(5),
     };
-    let events =
-        collect(provider_at(&format!("http://{addr}"), timeouts).stream(&plain_request())).await;
-    let error = expect_error(events);
+    let events = collect(
+        provider_at(&format!("http://{addr}"), timeouts).stream(&request("deepseek-flash")),
+    )
+    .await;
+    let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::Transport);
     assert!(error.is_retryable());
     assert!(
@@ -898,12 +840,14 @@ async fn keep_alive_only_stream_trips_the_stall_timeout() {
     };
     let events = tokio::time::timeout(
         Duration::from_secs(10),
-        collect(provider_at(&format!("http://{addr}"), timeouts).stream(&plain_request())),
+        collect(
+            provider_at(&format!("http://{addr}"), timeouts).stream(&request("deepseek-flash")),
+        ),
     )
     .await
     .expect("stream hung: the stall timeout never fired");
 
-    let error = expect_error(events);
+    let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::Transport);
     assert!(error.is_retryable());
     assert!(
@@ -920,13 +864,13 @@ async fn trailing_slash_base_url_still_hits_the_endpoint() {
         &server,
         sse(&[data_event(
             &json!({"choices":[{"delta":{},"finish_reason":"stop"}]}),
-        )]) + &done(),
+        )]) + &done_frame(),
     )
     .await;
 
     let provider = provider_at(&(server.uri() + "/"), TimeoutConfig::default());
-    let events = collect(provider.stream(&plain_request())).await;
-    let response = expect_completed(events);
+    let events = collect(provider.stream(&request("deepseek-flash"))).await;
+    let response = expect_completed(&events);
     assert_eq!(response.message.stop_reason, StopReason::EndTurn);
 }
 
@@ -934,9 +878,11 @@ async fn trailing_slash_base_url_still_hits_the_endpoint() {
 async fn malformed_base_url_is_invalid_request() {
     // A builder failure (no scheme) is a configuration mistake and must
     // not be retried.
-    let events =
-        collect(provider_at("not-a-url", TimeoutConfig::default()).stream(&plain_request())).await;
-    let error = expect_error(events);
+    let events = collect(
+        provider_at("not-a-url", TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
+    let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::InvalidRequest);
     assert!(!error.is_retryable());
 }
@@ -995,9 +941,11 @@ async fn stalled_error_body_asserts_kind(
         idle: Duration::from_millis(100),
         stall: Duration::from_secs(5),
     };
-    let events =
-        collect(provider_at(&format!("http://{addr}"), timeouts).stream(&plain_request())).await;
-    let error = expect_error(events);
+    let events = collect(
+        provider_at(&format!("http://{addr}"), timeouts).stream(&request("deepseek-flash")),
+    )
+    .await;
+    let error = expect_error(&events);
     assert_eq!(error.kind, kind);
     assert_eq!(error.is_retryable(), retryable);
     assert!(
@@ -1036,7 +984,7 @@ async fn dropping_the_stream_cancels_the_request() {
     });
 
     let provider = provider_at(&format!("http://{addr}"), TimeoutConfig::default());
-    let request = plain_request();
+    let request = request("deepseek-flash");
     let mut stream = provider.stream(&request);
     let first = stream.next().await;
     assert!(
@@ -1062,14 +1010,15 @@ async fn an_unknown_finish_reason_completes_the_run() {
         sse(&[
             data_event(&json!({"choices":[{"delta":{"content":"done"}}]})),
             data_event(&json!({"choices":[{"delta":{},"finish_reason":"eos_custom"}]})),
-        ]) + &done(),
+        ]) + &done_frame(),
     )
     .await;
 
-    let events =
-        collect(provider_at(&server.uri(), TimeoutConfig::default()).stream(&plain_request()))
-            .await;
-    let response = expect_completed(events);
+    let events = collect(
+        provider_at(&server.uri(), TimeoutConfig::default()).stream(&request("deepseek-flash")),
+    )
+    .await;
+    let response = expect_completed(&events);
     assert_eq!(response.message.content, "done");
     assert_eq!(response.message.stop_reason, StopReason::EndTurn);
 }

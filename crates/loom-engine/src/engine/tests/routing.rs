@@ -33,6 +33,7 @@ async fn routing_picks_the_tier_agent_and_surfaces_the_choice() {
         routing_hard: None,
         background: None,
         stall_escalation: None,
+        stall_escalation_workspace: EscalationWorkspace::default(),
         db_path: None,
         lsp_servers: Vec::new(),
         workspace: PathBuf::from("."),

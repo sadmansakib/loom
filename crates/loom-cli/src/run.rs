@@ -571,6 +571,7 @@ pub(crate) fn engine_config_from(
         headers,
         routing,
         stall_escalation_model: flags.stall_escalation_model.clone(),
+        stall_escalation_workspace: flags.stall_escalation_workspace.map_or_default(Into::into),
         background_commands: flags.bg_commands,
         reasoning_effort: flags.reasoning_effort,
         account: flags.account.clone(),

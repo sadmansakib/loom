@@ -8,7 +8,6 @@
 use std::process::Command;
 
 use loom_core::kernel::id::SessionId;
-use loom_core::kernel::model::StopReason;
 use loom_core::kernel::session::Session;
 use loom_core::kernel::store::SessionStore;
 use loom_core::kernel::transcript::{
@@ -35,12 +34,7 @@ fn result(id: &str, content: &str) -> ToolResult {
 }
 
 fn turn(text: &str, calls: Vec<ToolCall>) -> AssistantMessage {
-    AssistantMessage {
-        content: text.to_owned(),
-        reasoning: None,
-        tool_calls: calls,
-        stop_reason: StopReason::ToolCalls,
-    }
+    AssistantMessage::calling(text, calls)
 }
 
 /// Mirrors the engine's persist-then-commit flow into the store.

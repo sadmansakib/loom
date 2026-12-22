@@ -35,8 +35,8 @@ pub use dataset::{
 pub use predictions::{Prediction, select_patch, slug, write_prediction_sets, write_predictions};
 pub use prompt::build_prompt;
 pub use provenance::{
-    PROMPT_VERSION, SweepProvenance, recorded_loom_digest, sha256_hex, span_one_build,
-    sweep_provenance,
+    PROMPT_VERSION, SweepProvenance, check_recorded_builds, recorded_loom_digest, sha256_hex,
+    span_one_build, sweep_provenance,
 };
 pub use runs::{
     RunMetrics, RunUsage, integrity_flags, run_metrics, run_outcome, run_turns, run_usage,
@@ -45,7 +45,7 @@ pub use runs::{
 
 /// Shared with the Multilingual module, whose rows use the same
 /// `FAIL_TO_PASS` / `PASS_TO_PASS` encodings.
-pub(crate) use dataset::string_or_vec;
+pub(crate) use dataset::{fetch_rows, string_or_vec};
 
 /// The prompt body shared by every dataset (Verified today, the
 /// Multilingual Rust slice tomorrow).

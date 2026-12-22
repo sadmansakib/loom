@@ -399,6 +399,19 @@ fn completed(message: AssistantMessage, usage: Usage) -> Script {
     vec![Ok(ModelEvent::Completed(ModelResponse { message, usage }))]
 }
 
+/// A scripted final answer reporting `input`/`output` tokens.
+fn answer(content: &str, input: u64, output: u64) -> Script {
+    completed(AssistantMessage::text(content), usage(input, output, None))
+}
+
+/// A scripted tool-calling turn reporting `input`/`output` tokens.
+fn calls(content: &str, tool_calls: Vec<ToolCall>, input: u64, output: u64) -> Script {
+    completed(
+        AssistantMessage::calling(content, tool_calls),
+        usage(input, output, None),
+    )
+}
+
 fn tool_call(id: &str, name: &str, arguments: Value) -> ToolCall {
     ToolCall {
         id: ToolCallId::try_from(id.to_owned()).unwrap(),
@@ -461,18 +474,13 @@ async fn repository_facts_are_projected_as_a_stable_system_block() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "calling",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "echo", json!({"q": "hi"}))],
-                ),
-                usage(10, 3, None),
+            calls(
+                "calling",
+                vec![tool_call("call_1", "echo", json!({"q": "hi"}))],
+                10,
+                3,
             ),
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(20, 5, None),
-            ),
+            answer("done", 20, 5),
         ],
     );
     let requests = provider.requests_handle();
@@ -602,38 +610,18 @@ async fn an_unverified_finish_is_refused_until_the_cap_then_accepted() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "working",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "write", json!({}))],
-                ),
-                usage(10, 3, None),
+            calls(
+                "working",
+                vec![tool_call("call_1", "write", json!({}))],
+                10,
+                3,
             ),
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(20, 5, None),
-            ),
-            completed(
-                assistant("really done", StopReason::EndTurn, Vec::new()),
-                usage(30, 7, None),
-            ),
-            completed(
-                assistant("truly done", StopReason::EndTurn, Vec::new()),
-                usage(40, 9, None),
-            ),
-            completed(
-                assistant("actually done", StopReason::EndTurn, Vec::new()),
-                usage(50, 11, None),
-            ),
-            completed(
-                assistant("final answer", StopReason::EndTurn, Vec::new()),
-                usage(60, 13, None),
-            ),
-            completed(
-                assistant("done for real", StopReason::EndTurn, Vec::new()),
-                usage(70, 15, None),
-            ),
+            answer("done", 20, 5),
+            answer("really done", 30, 7),
+            answer("truly done", 40, 9),
+            answer("actually done", 50, 11),
+            answer("final answer", 60, 13),
+            answer("done for real", 70, 15),
         ],
     );
     let requests = provider.requests_handle();
@@ -739,76 +727,57 @@ async fn a_verified_but_unended_run_is_nudged_to_finish() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "fixing",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "write", json!({}))],
-                ),
-                usage(10, 3, None),
+            calls(
+                "fixing",
+                vec![tool_call("call_1", "write", json!({}))],
+                10,
+                3,
             ),
-            completed(
-                assistant(
-                    "still looking",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_2", "peek", json!({}))],
-                ),
-                usage(20, 4, None),
+            calls(
+                "still looking",
+                vec![tool_call("call_2", "peek", json!({}))],
+                20,
+                4,
             ),
-            completed(
-                assistant(
-                    "more looking",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_3", "peek", json!({}))],
-                ),
-                usage(30, 5, None),
+            calls(
+                "more looking",
+                vec![tool_call("call_3", "peek", json!({}))],
+                30,
+                5,
             ),
-            completed(
-                assistant(
-                    "one more check",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_4", "peek", json!({}))],
-                ),
-                usage(40, 6, None),
+            calls(
+                "one more check",
+                vec![tool_call("call_4", "peek", json!({}))],
+                40,
+                6,
             ),
             // A fresh edit re-opens verification; the reminder re-arms
             // once that edit is green and the model keeps tool-calling.
-            completed(
-                assistant(
-                    "revising",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_5", "write", json!({}))],
-                ),
-                usage(50, 7, None),
+            calls(
+                "revising",
+                vec![tool_call("call_5", "write", json!({}))],
+                50,
+                7,
             ),
-            completed(
-                assistant(
-                    "looking again",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_6", "peek", json!({}))],
-                ),
-                usage(60, 8, None),
+            calls(
+                "looking again",
+                vec![tool_call("call_6", "peek", json!({}))],
+                60,
+                8,
             ),
-            completed(
-                assistant(
-                    "still looking again",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_7", "peek", json!({}))],
-                ),
-                usage(70, 9, None),
+            calls(
+                "still looking again",
+                vec![tool_call("call_7", "peek", json!({}))],
+                70,
+                9,
             ),
-            completed(
-                assistant(
-                    "last check",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_8", "peek", json!({}))],
-                ),
-                usage(80, 10, None),
+            calls(
+                "last check",
+                vec![tool_call("call_8", "peek", json!({}))],
+                80,
+                10,
             ),
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(90, 11, None),
-            ),
+            answer("done", 90, 11),
         ],
     );
     let requests = provider.requests_handle();
@@ -886,18 +855,13 @@ async fn the_bare_loop_never_refuses_an_unverified_finish() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "working",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "write", json!({}))],
-                ),
-                usage(10, 3, None),
+            calls(
+                "working",
+                vec![tool_call("call_1", "write", json!({}))],
+                10,
+                3,
             ),
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(20, 5, None),
-            ),
+            answer("done", 20, 5),
         ],
     );
     let requests = provider.requests_handle();
@@ -942,34 +906,17 @@ async fn a_fused_green_check_still_gets_one_test_consultation_refusal() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "working",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "write", json!({}))],
-                ),
-                usage(10, 3, None),
+            calls(
+                "working",
+                vec![tool_call("call_1", "write", json!({}))],
+                10,
+                3,
             ),
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(20, 5, None),
-            ),
-            completed(
-                assistant("really done", StopReason::EndTurn, Vec::new()),
-                usage(30, 7, None),
-            ),
-            completed(
-                assistant("still done", StopReason::EndTurn, Vec::new()),
-                usage(40, 9, None),
-            ),
-            completed(
-                assistant("truly done", StopReason::EndTurn, Vec::new()),
-                usage(50, 11, None),
-            ),
-            completed(
-                assistant("final", StopReason::EndTurn, Vec::new()),
-                usage(60, 13, None),
-            ),
+            answer("done", 20, 5),
+            answer("really done", 30, 7),
+            answer("still done", 40, 9),
+            answer("truly done", 50, 11),
+            answer("final", 60, 13),
         ],
     );
     let requests = provider.requests_handle();
@@ -1018,18 +965,13 @@ async fn a_fused_green_test_run_finishes_without_any_refusal() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "working",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "write", json!({}))],
-                ),
-                usage(10, 3, None),
+            calls(
+                "working",
+                vec![tool_call("call_1", "write", json!({}))],
+                10,
+                3,
             ),
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(20, 5, None),
-            ),
+            answer("done", 20, 5),
         ],
     );
     let requests = provider.requests_handle();
@@ -1061,18 +1003,13 @@ async fn tool_round_trip_executes_and_commits_one_turn_per_model_response() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "echo", json!({ "q": "hi" }))],
-                ),
-                usage(20, 5, None),
+            calls(
+                "",
+                vec![tool_call("call_1", "echo", json!({ "q": "hi" }))],
+                20,
+                5,
             ),
-            completed(
-                assistant("all done", StopReason::EndTurn, Vec::new()),
-                usage(30, 7, None),
-            ),
+            answer("all done", 30, 7),
         ],
     );
     let requests = provider.requests_handle();
@@ -1140,6 +1077,18 @@ async fn tool_round_trip_executes_and_commits_one_turn_per_model_response() {
             .iter()
             .any(|kind| matches!(kind, EventKind::ToolCompleted { name, .. } if name == "echo"))
     );
+    // Nothing to compare on the first request; the second only appends.
+    let stability: Vec<Option<bool>> = kinds
+        .iter()
+        .filter_map(|kind| {
+            if let EventKind::ContextProgress { prefix_stable, .. } = kind {
+                Some(*prefix_stable)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(stability, [None, Some(true)]);
     assert!(matches!(kinds.last().unwrap(), EventKind::TaskCompleted));
 }
 
@@ -1148,18 +1097,13 @@ async fn gated_tool_call_emits_approval_events_around_the_call() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "write", json!({ "path": "notes.md" }))],
-                ),
-                usage(20, 5, None),
+            calls(
+                "",
+                vec![tool_call("call_1", "write", json!({ "path": "notes.md" }))],
+                20,
+                5,
             ),
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(30, 7, None),
-            ),
+            answer("done", 30, 7),
         ],
     );
     let mut session = Session::new(SessionId::new());
@@ -1243,10 +1187,7 @@ async fn paused_model_turn_is_continued_before_task_completion() {
                 assistant("Still working.", StopReason::PauseTurn, Vec::new()),
                 usage(8, 3, None),
             ),
-            completed(
-                assistant("The result is ready.", StopReason::EndTurn, Vec::new()),
-                usage(9, 5, None),
-            ),
+            answer("The result is ready.", 9, 5),
         ],
     );
     let requests = provider.requests_handle();
@@ -1308,10 +1249,7 @@ async fn continuation_event_order_is_pinned() {
                 assistant("part", StopReason::MaxTokens, Vec::new()),
                 usage(15, 4, None),
             ),
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(20, 2, None),
-            ),
+            answer("done", 20, 2),
         ],
     );
     let mut session = Session::new(SessionId::new());
@@ -1351,10 +1289,7 @@ async fn pause_turn_event_order_is_pinned() {
                 assistant("working", StopReason::PauseTurn, Vec::new()),
                 usage(8, 3, None),
             ),
-            completed(
-                assistant("ready", StopReason::EndTurn, Vec::new()),
-                usage(9, 5, None),
-            ),
+            answer("ready", 9, 5),
         ],
     );
     let mut session = Session::new(SessionId::new());
@@ -1388,13 +1323,11 @@ async fn budget_exhaustion_event_order_is_pinned() {
     let control = TaskControl::new();
     let provider = FakeProvider::new(
         capabilities(),
-        vec![completed(
-            assistant(
-                "",
-                StopReason::ToolCalls,
-                vec![tool_call("call_1", "echo", json!({}))],
-            ),
-            usage(700, 100, None),
+        vec![calls(
+            "",
+            vec![tool_call("call_1", "echo", json!({}))],
+            700,
+            100,
         )],
     )
     .repeat_last();
@@ -1439,10 +1372,7 @@ async fn max_tokens_truncation_continues_to_a_real_answer() {
                 assistant("part one of the answ", StopReason::MaxTokens, Vec::new()),
                 usage(15, 4, None),
             ),
-            completed(
-                assistant("er.", StopReason::EndTurn, Vec::new()),
-                usage(20, 2, None),
-            ),
+            answer("er.", 20, 2),
         ],
     );
     let mut session = Session::new(SessionId::new());
@@ -1469,13 +1399,11 @@ async fn max_tokens_truncation_continues_to_a_real_answer() {
 async fn persistent_tool_calls_hit_the_turn_limit() {
     let provider = FakeProvider::new(
         capabilities(),
-        vec![completed(
-            assistant(
-                "",
-                StopReason::ToolCalls,
-                vec![tool_call("call_1", "echo", json!({}))],
-            ),
-            usage(5, 1, None),
+        vec![calls(
+            "",
+            vec![tool_call("call_1", "echo", json!({}))],
+            5,
+            1,
         )],
     )
     .repeat_last();
@@ -1520,13 +1448,7 @@ async fn retryable_failure_is_retried_and_partial_output_discarded() {
     ];
     let provider = FakeProvider::new(
         capabilities(),
-        vec![
-            failed_attempt,
-            completed(
-                assistant("recovered", StopReason::EndTurn, Vec::new()),
-                usage(8, 2, None),
-            ),
-        ],
+        vec![failed_attempt, answer("recovered", 8, 2)],
     );
     let requests = provider.requests_handle();
     let mut session = Session::new(SessionId::new());
@@ -1573,16 +1495,7 @@ async fn retry_now_skips_the_backoff_wait() {
     let failed: Script = vec![Err(
         ModelError::new(ModelErrorKind::Overloaded, "busy").with_http_status(503)
     )];
-    let provider = FakeProvider::new(
-        capabilities(),
-        vec![
-            failed,
-            completed(
-                assistant("recovered", StopReason::EndTurn, Vec::new()),
-                usage(4, 1, None),
-            ),
-        ],
-    );
+    let provider = FakeProvider::new(capabilities(), vec![failed, answer("recovered", 4, 1)]);
     let mut session = Session::new(SessionId::new());
     let (sink, mut receiver) = ChannelEventSink::new();
     let control = TaskControl::new();
@@ -1634,13 +1547,7 @@ async fn retry_now_skips_the_backoff_wait() {
 
 #[tokio::test]
 async fn a_pre_cancelled_task_commits_nothing() {
-    let provider = FakeProvider::new(
-        capabilities(),
-        vec![completed(
-            assistant("never seen", StopReason::EndTurn, Vec::new()),
-            usage(1, 1, None),
-        )],
-    );
+    let provider = FakeProvider::new(capabilities(), vec![answer("never seen", 1, 1)]);
     let mut session = Session::new(SessionId::new());
     let (sink, mut receiver) = ChannelEventSink::new();
     let control = TaskControl::new();
@@ -1689,10 +1596,7 @@ async fn retry_before_output_started_reports_no_response() {
         capabilities(),
         vec![
             retryable(ModelErrorKind::Transport, "connect failed"),
-            completed(
-                assistant("clean", StopReason::EndTurn, Vec::new()),
-                usage(4, 1, None),
-            ),
+            answer("clean", 4, 1),
         ],
     );
     let mut session = Session::new(SessionId::new());
@@ -1889,18 +1793,13 @@ async fn pause_during_a_batch_finishes_the_in_flight_turn() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "echo", json!({ "q": "hi" }))],
-                ),
-                usage(20, 5, None),
+            calls(
+                "",
+                vec![tool_call("call_1", "echo", json!({ "q": "hi" }))],
+                20,
+                5,
             ),
-            completed(
-                assistant("all done", StopReason::EndTurn, Vec::new()),
-                usage(30, 7, None),
-            ),
+            answer("all done", 30, 7),
         ],
     );
     let requests = provider.requests_handle();
@@ -1947,16 +1846,14 @@ async fn pause_during_a_batch_finishes_the_in_flight_turn() {
 async fn cancellation_during_batch_commits_turn_with_fillers() {
     let provider = FakeProvider::new(
         capabilities(),
-        vec![completed(
-            assistant(
-                "",
-                StopReason::ToolCalls,
-                vec![
-                    tool_call("call_echo", "echo", json!({ "q": "hi" })),
-                    tool_call("call_block", "block", json!({})),
-                ],
-            ),
-            usage(12, 6, None),
+        vec![calls(
+            "",
+            vec![
+                tool_call("call_echo", "echo", json!({ "q": "hi" })),
+                tool_call("call_block", "block", json!({})),
+            ],
+            12,
+            6,
         )],
     );
     let mut session = Session::new(SessionId::new());
@@ -2002,16 +1899,7 @@ async fn retried_deltas_are_never_committed() {
         Ok(ModelEvent::ReasoningDelta("phantom".to_owned())),
         Err(ModelError::new(ModelErrorKind::Server, "lost")),
     ];
-    let provider = FakeProvider::new(
-        capabilities(),
-        vec![
-            failed,
-            completed(
-                assistant("clean", StopReason::EndTurn, Vec::new()),
-                usage(6, 2, None),
-            ),
-        ],
-    );
+    let provider = FakeProvider::new(capabilities(), vec![failed, answer("clean", 6, 2)]);
     let mut session = Session::new(SessionId::new());
     let (sink, mut receiver) = ChannelEventSink::new();
     let control = TaskControl::new();
@@ -2040,13 +1928,7 @@ async fn retried_deltas_are_never_committed() {
 /// is reported in the summary.
 #[tokio::test]
 async fn a_broken_event_consumer_does_not_change_the_outcome() {
-    let provider = FakeProvider::new(
-        capabilities(),
-        vec![completed(
-            assistant("done", StopReason::EndTurn, Vec::new()),
-            usage(3, 1, None),
-        )],
-    );
+    let provider = FakeProvider::new(capabilities(), vec![answer("done", 3, 1)]);
     let mut session = Session::new(SessionId::new());
     let (sink, receiver) = ChannelEventSink::new();
     // Drop the consumer before the task runs: every emit is now a drop.
@@ -2071,18 +1953,8 @@ async fn event_sequence_is_monotonic() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "echo", json!({}))],
-                ),
-                usage(9, 3, None),
-            ),
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(7, 2, None),
-            ),
+            calls("", vec![tool_call("call_1", "echo", json!({}))], 9, 3),
+            answer("done", 7, 2),
         ],
     );
     let mut session = Session::new(SessionId::new());
@@ -2143,26 +2015,19 @@ async fn repeated_failed_call_is_refused_and_not_rereun() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "boom", json!({ "q": 1 }))],
-                ),
-                usage(5, 1, None),
+            calls(
+                "",
+                vec![tool_call("call_1", "boom", json!({ "q": 1 }))],
+                5,
+                1,
             ),
-            completed(
-                assistant(
-                    "",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_2", "boom", json!({ "q": 1 }))],
-                ),
-                usage(5, 1, None),
+            calls(
+                "",
+                vec![tool_call("call_2", "boom", json!({ "q": 1 }))],
+                5,
+                1,
             ),
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(5, 1, None),
-            ),
+            answer("done", 5, 1),
         ],
     );
     let (registry, invocations) = registry_for_repeat();
@@ -2222,34 +2087,25 @@ async fn a_successful_call_clears_the_failure_ledger() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "boom", json!({ "q": 1 }))],
-                ),
-                usage(5, 1, None),
+            calls(
+                "",
+                vec![tool_call("call_1", "boom", json!({ "q": 1 }))],
+                5,
+                1,
             ),
-            completed(
-                assistant(
-                    "",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_2", "echo", json!({ "q": "x" }))],
-                ),
-                usage(5, 1, None),
+            calls(
+                "",
+                vec![tool_call("call_2", "echo", json!({ "q": "x" }))],
+                5,
+                1,
             ),
-            completed(
-                assistant(
-                    "",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_3", "boom", json!({ "q": 1 }))],
-                ),
-                usage(5, 1, None),
+            calls(
+                "",
+                vec![tool_call("call_3", "boom", json!({ "q": 1 }))],
+                5,
+                1,
             ),
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(5, 1, None),
-            ),
+            answer("done", 5, 1),
         ],
     );
     let (registry, invocations) = registry_for_repeat();
@@ -2288,13 +2144,11 @@ async fn a_successful_call_clears_the_failure_ledger() {
 async fn total_token_budget_stops_the_task_before_the_next_request() {
     let provider = FakeProvider::new(
         capabilities(),
-        vec![completed(
-            assistant(
-                "",
-                StopReason::ToolCalls,
-                vec![tool_call("call_1", "echo", json!({}))],
-            ),
-            usage(700, 100, None),
+        vec![calls(
+            "",
+            vec![tool_call("call_1", "echo", json!({}))],
+            700,
+            100,
         )],
     )
     .repeat_last();
@@ -2335,13 +2189,11 @@ async fn total_token_budget_stops_the_task_before_the_next_request() {
 async fn tool_call_budget_stops_after_the_batch_that_crossed_it() {
     let provider = FakeProvider::new(
         capabilities(),
-        vec![completed(
-            assistant(
-                "",
-                StopReason::ToolCalls,
-                vec![tool_call("call_1", "echo", json!({}))],
-            ),
-            usage(5, 1, None),
+        vec![calls(
+            "",
+            vec![tool_call("call_1", "echo", json!({}))],
+            5,
+            1,
         )],
     )
     .repeat_last();
@@ -2372,13 +2224,7 @@ async fn tool_call_budget_stops_after_the_batch_that_crossed_it() {
 
 #[tokio::test]
 async fn wall_time_budget_can_stop_before_the_first_request() {
-    let provider = FakeProvider::new(
-        capabilities(),
-        vec![completed(
-            assistant("done", StopReason::EndTurn, Vec::new()),
-            usage(5, 1, None),
-        )],
-    );
+    let provider = FakeProvider::new(capabilities(), vec![answer("done", 5, 1)]);
     let mut session = Session::new(SessionId::new());
     let (sink, _receiver) = ChannelEventSink::new();
     let control = TaskControl::new();
@@ -2401,13 +2247,7 @@ async fn wall_time_budget_can_stop_before_the_first_request() {
 
 #[tokio::test]
 async fn remaining_budget_is_surfaced_on_success() {
-    let provider = FakeProvider::new(
-        capabilities(),
-        vec![completed(
-            assistant("done", StopReason::EndTurn, Vec::new()),
-            usage(10, 5, None),
-        )],
-    );
+    let provider = FakeProvider::new(capabilities(), vec![answer("done", 10, 5)]);
     let mut session = Session::new(SessionId::new());
     let (sink, _receiver) = ChannelEventSink::new();
     let control = TaskControl::new();
@@ -2435,13 +2275,7 @@ async fn remaining_budget_is_surfaced_on_success() {
 
 #[tokio::test]
 async fn summary_carries_the_final_turn_context_census() {
-    let provider = FakeProvider::new(
-        capabilities(),
-        vec![completed(
-            assistant("done", StopReason::EndTurn, Vec::new()),
-            usage(10, 5, None),
-        )],
-    );
+    let provider = FakeProvider::new(capabilities(), vec![answer("done", 10, 5)]);
     let mut session = Session::new(SessionId::new());
     let (sink, _receiver) = ChannelEventSink::new();
     let control = TaskControl::new();
@@ -2461,13 +2295,7 @@ async fn summary_carries_the_final_turn_context_census() {
 
 #[tokio::test]
 async fn default_budget_is_unbounded_and_reports_no_ceilings() {
-    let provider = FakeProvider::new(
-        capabilities(),
-        vec![completed(
-            assistant("done", StopReason::EndTurn, Vec::new()),
-            usage(10, 5, None),
-        )],
-    );
+    let provider = FakeProvider::new(capabilities(), vec![answer("done", 10, 5)]);
     let mut session = Session::new(SessionId::new());
     let (sink, _receiver) = ChannelEventSink::new();
     let control = TaskControl::new();
@@ -2701,18 +2529,13 @@ async fn a_store_failure_fails_the_task_without_committing_memory() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "echo", json!({ "q": "hi" }))],
-                ),
-                usage(20, 5, None),
+            calls(
+                "",
+                vec![tool_call("call_1", "echo", json!({ "q": "hi" }))],
+                20,
+                5,
             ),
-            completed(
-                assistant("all done", StopReason::EndTurn, Vec::new()),
-                usage(30, 7, None),
-            ),
+            answer("all done", 30, 7),
         ],
     );
     let mut session = Session::new(SessionId::new());
@@ -2753,18 +2576,13 @@ async fn a_committed_task_is_mirrored_in_the_store() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "echo", json!({ "q": "hi" }))],
-                ),
-                usage(20, 5, None),
+            calls(
+                "",
+                vec![tool_call("call_1", "echo", json!({ "q": "hi" }))],
+                20,
+                5,
             ),
-            completed(
-                assistant("all done", StopReason::EndTurn, Vec::new()),
-                usage(30, 7, None),
-            ),
+            answer("all done", 30, 7),
         ],
     );
     let mut session = Session::new(SessionId::new());
@@ -2801,13 +2619,7 @@ async fn a_persisted_session_resumes_from_the_store() {
     let control = TaskControl::new();
 
     let first = agent(
-        FakeProvider::new(
-            capabilities(),
-            vec![completed(
-                assistant("one", StopReason::EndTurn, Vec::new()),
-                usage(10, 2, None),
-            )],
-        ),
+        FakeProvider::new(capabilities(), vec![answer("one", 10, 2)]),
         ToolRegistry::new(),
         10,
     )
@@ -2823,13 +2635,7 @@ async fn a_persisted_session_resumes_from_the_store() {
     assert_eq!(resumed.transcript, session.transcript);
 
     let second = agent(
-        FakeProvider::new(
-            capabilities(),
-            vec![completed(
-                assistant("two", StopReason::EndTurn, Vec::new()),
-                usage(12, 3, None),
-            )],
-        ),
+        FakeProvider::new(capabilities(), vec![answer("two", 12, 3)]),
         ToolRegistry::new(),
         10,
     )
@@ -2928,24 +2734,16 @@ async fn budget_overrun_with_unprunable_history_falls_through_to_handoff() {
     let provider = FakeProvider::new(
         small_capabilities(),
         vec![
-            completed(
-                assistant(
-                    "calling",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "huge", json!({}))],
-                ),
-                usage(10, 3, None),
+            calls(
+                "calling",
+                vec![tool_call("call_1", "huge", json!({}))],
+                10,
+                3,
             ),
             // The handoff call: a terse EndTurn summary.
-            completed(
-                assistant("SUMMARY: keep going", StopReason::EndTurn, Vec::new()),
-                usage(50, 20, None),
-            ),
+            answer("SUMMARY: keep going", 50, 20),
             // The post-handoff turn continues on the view.
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(30, 5, None),
-            ),
+            answer("done", 30, 5),
         ],
     );
     let requests = provider.requests_handle();
@@ -3003,16 +2801,7 @@ async fn budget_overrun_with_unprunable_history_falls_through_to_handoff() {
 async fn operator_armed_compaction_runs_the_handoff_first() {
     let provider = FakeProvider::new(
         small_capabilities(),
-        vec![
-            completed(
-                assistant("SUMMARY: keep going", StopReason::EndTurn, Vec::new()),
-                usage(50, 20, None),
-            ),
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(30, 5, None),
-            ),
-        ],
+        vec![answer("SUMMARY: keep going", 50, 20), answer("done", 30, 5)],
     );
     let requests = provider.requests_handle();
     let agent = handoff_agent(provider, true);
@@ -3056,13 +2845,11 @@ async fn operator_armed_compaction_runs_the_handoff_first() {
 async fn handoff_disabled_propagates_the_budget_error() {
     let provider = FakeProvider::new(
         small_capabilities(),
-        vec![completed(
-            assistant(
-                "calling",
-                StopReason::ToolCalls,
-                vec![tool_call("call_1", "huge", json!({}))],
-            ),
-            usage(10, 3, None),
+        vec![calls(
+            "calling",
+            vec![tool_call("call_1", "huge", json!({}))],
+            10,
+            3,
         )],
     );
     let requests = provider.requests_handle();
@@ -3088,21 +2875,17 @@ async fn handoff_guard_rejects_a_scripted_tool_call_response() {
     let provider = FakeProvider::new(
         small_capabilities(),
         vec![
-            completed(
-                assistant(
-                    "calling",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "huge", json!({}))],
-                ),
-                usage(10, 3, None),
+            calls(
+                "calling",
+                vec![tool_call("call_1", "huge", json!({}))],
+                10,
+                3,
             ),
-            completed(
-                assistant(
-                    "trying to keep calling",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_2", "huge", json!({}))],
-                ),
-                usage(10, 3, None),
+            calls(
+                "trying to keep calling",
+                vec![tool_call("call_2", "huge", json!({}))],
+                10,
+                3,
             ),
         ],
     );
@@ -3233,44 +3016,35 @@ async fn todo_list_re_appends_at_the_tail_only_when_changed() {
         capabilities(),
         vec![
             // Turn 1: two adds in one batch.
-            completed(
-                assistant(
-                    "planning",
-                    StopReason::ToolCalls,
-                    vec![
-                        tool_call("call_1", "todo", json!({"op": "add", "text": "step one"})),
-                        tool_call("call_2", "todo", json!({"op": "add", "text": "step two"})),
-                    ],
-                ),
-                usage(10, 3, None),
+            calls(
+                "planning",
+                vec![
+                    tool_call("call_1", "todo", json!({"op": "add", "text": "step one"})),
+                    tool_call("call_2", "todo", json!({"op": "add", "text": "step two"})),
+                ],
+                10,
+                3,
             ),
             // Turn 2: a mark — the list changes again.
-            completed(
-                assistant(
-                    "working",
-                    StopReason::ToolCalls,
-                    vec![tool_call(
-                        "call_3",
-                        "todo",
-                        json!({"op": "mark", "id": "1", "status": "done"}),
-                    )],
-                ),
-                usage(20, 4, None),
+            calls(
+                "working",
+                vec![tool_call(
+                    "call_3",
+                    "todo",
+                    json!({"op": "mark", "id": "1", "status": "done"}),
+                )],
+                20,
+                4,
             ),
             // Turn 3: a quiet batch — no todo call, so no new block.
-            completed(
-                assistant(
-                    "checking",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_4", "echo", json!({"q": "hi"}))],
-                ),
-                usage(30, 5, None),
+            calls(
+                "checking",
+                vec![tool_call("call_4", "echo", json!({"q": "hi"}))],
+                30,
+                5,
             ),
             // Turn 4: done.
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(40, 6, None),
-            ),
+            answer("done", 40, 6),
         ],
     );
     let requests = provider.requests_handle();
@@ -3397,34 +3171,27 @@ async fn malformed_call_is_refused_and_recovered_from() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "planning",
-                    StopReason::ToolCalls,
-                    vec![tool_call(
-                        "call_1",
-                        "todo",
-                        json!({"_loom_malformed_arguments": "not json"}),
-                    )],
-                ),
-                usage(10, 3, None),
+            calls(
+                "planning",
+                vec![tool_call(
+                    "call_1",
+                    "todo",
+                    json!({"_loom_malformed_arguments": "not json"}),
+                )],
+                10,
+                3,
             ),
-            completed(
-                assistant(
-                    "retrying",
-                    StopReason::ToolCalls,
-                    vec![tool_call(
-                        "call_2",
-                        "todo",
-                        json!({"op": "add", "text": "step one"}),
-                    )],
-                ),
-                usage(20, 4, None),
+            calls(
+                "retrying",
+                vec![tool_call(
+                    "call_2",
+                    "todo",
+                    json!({"op": "add", "text": "step one"}),
+                )],
+                20,
+                4,
             ),
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(30, 5, None),
-            ),
+            answer("done", 30, 5),
         ],
     );
     let (sink, _receiver) = ChannelEventSink::new();
@@ -3452,17 +3219,15 @@ async fn three_consecutive_malformed_turns_fail_the_task() {
         .unwrap();
 
     let malformed = || {
-        completed(
-            assistant(
-                "garbled",
-                StopReason::ToolCalls,
-                vec![tool_call(
-                    "call_1",
-                    "todo",
-                    json!({"_loom_malformed_arguments": "not json"}),
-                )],
-            ),
-            usage(10, 3, None),
+        calls(
+            "garbled",
+            vec![tool_call(
+                "call_1",
+                "todo",
+                json!({"_loom_malformed_arguments": "not json"}),
+            )],
+            10,
+            3,
         )
     };
     let provider = FakeProvider::new(capabilities(), vec![malformed(), malformed(), malformed()]);
@@ -3514,18 +3279,13 @@ async fn steering_queued_mid_batch_is_applied_at_the_next_turn_boundary() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "echo", json!({ "q": "hi" }))],
-                ),
-                usage(20, 5, None),
+            calls(
+                "",
+                vec![tool_call("call_1", "echo", json!({ "q": "hi" }))],
+                20,
+                5,
             ),
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(30, 7, None),
-            ),
+            answer("done", 30, 7),
         ],
     );
     let requests = provider.requests_handle();
@@ -3585,17 +3345,15 @@ async fn steering_queued_mid_batch_is_applied_at_the_next_turn_boundary() {
 fn varied_boom_calls(count: usize) -> Vec<Script> {
     (1..=count)
         .map(|i| {
-            completed(
-                assistant(
-                    "",
-                    StopReason::ToolCalls,
-                    vec![tool_call(
-                        &format!("call_{i}"),
-                        "boom",
-                        json!({ "attempt": i }),
-                    )],
-                ),
-                usage(i as u64 * 10, 1, None),
+            calls(
+                "",
+                vec![tool_call(
+                    &format!("call_{i}"),
+                    "boom",
+                    json!({ "attempt": i }),
+                )],
+                i as u64 * 10,
+                1,
             )
         })
         .collect()
@@ -3641,18 +3399,13 @@ async fn a_storm_of_varied_failed_calls_is_nudged_then_fails_the_task() {
 async fn a_recovery_after_the_failed_call_nudge_completes_normally() {
     let (registry, _invocations) = registry_for_repeat();
     let mut script = varied_boom_calls(5);
-    script.push(completed(
-        assistant(
-            "recovered",
-            StopReason::ToolCalls,
-            vec![tool_call("call_ok", "echo", json!({ "say": "hi" }))],
-        ),
-        usage(100, 2, None),
+    script.push(calls(
+        "recovered",
+        vec![tool_call("call_ok", "echo", json!({ "say": "hi" }))],
+        100,
+        2,
     ));
-    script.push(completed(
-        assistant("done", StopReason::EndTurn, Vec::new()),
-        usage(110, 3, None),
-    ));
+    script.push(answer("done", 110, 3));
     let provider = FakeProvider::new(capabilities(), script);
     let mut session = Session::new(SessionId::new());
     let (sink, mut receiver) = ChannelEventSink::new();
@@ -3691,18 +3444,13 @@ async fn approval_decision_for(outcome: Result<&'static str, ToolError>) -> bool
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "write", json!({ "path": "notes.md" }))],
-                ),
-                usage(20, 5, None),
+            calls(
+                "",
+                vec![tool_call("call_1", "write", json!({ "path": "notes.md" }))],
+                20,
+                5,
             ),
-            completed(
-                assistant("done", StopReason::EndTurn, Vec::new()),
-                usage(30, 7, None),
-            ),
+            answer("done", 30, 7),
         ],
     );
     let mut session = Session::new(SessionId::new());
@@ -3810,21 +3558,17 @@ async fn evidence_first_pushes_baseline_and_post_edit_checks() {
     let provider = FakeProvider::new(
         capabilities(),
         vec![
-            completed(
-                assistant(
-                    "writing",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_1", "write", json!({}))],
-                ),
-                usage(10, 3, None),
+            calls(
+                "writing",
+                vec![tool_call("call_1", "write", json!({}))],
+                10,
+                3,
             ),
-            completed(
-                assistant(
-                    "writing again",
-                    StopReason::ToolCalls,
-                    vec![tool_call("call_2", "write", json!({}))],
-                ),
-                usage(20, 4, None),
+            calls(
+                "writing again",
+                vec![tool_call("call_2", "write", json!({}))],
+                20,
+                4,
             ),
         ],
     );

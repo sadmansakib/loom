@@ -9,7 +9,7 @@ use super::{
     derive_reserved_output_tokens,
 };
 use crate::event::TurnBudgetReason;
-use crate::model::{Message, ModelCapabilities, ModelRequest, StopReason};
+use crate::model::{Message, ModelCapabilities, ModelRequest};
 use crate::session::Session;
 use crate::transcript::{Item, ToolFailure, ToolResult, ToolStatus};
 use std::collections::HashSet;
@@ -168,17 +168,7 @@ fn result(call_id: &str, content: &str) -> Message {
 }
 
 fn request(messages: Vec<Message>) -> ModelRequest {
-    ModelRequest {
-        model: "m".into(),
-        messages,
-        tools: Vec::new(),
-        max_tokens: None,
-        temperature: None,
-        stable_prefix_messages: None,
-        context_editing: None,
-        reasoning_effort: None,
-        session_id: None,
-    }
+    ModelRequest::new("m", messages)
 }
 
 #[test]
@@ -231,12 +221,7 @@ fn visible_call_ids_skips_non_tool_result_messages() {
             text: "task".to_owned(),
         },
         result("call-a", "body"),
-        Message::Assistant(crate::transcript::AssistantMessage {
-            content: "done".into(),
-            reasoning: None,
-            tool_calls: Vec::new(),
-            stop_reason: StopReason::EndTurn,
-        }),
+        Message::Assistant(crate::transcript::AssistantMessage::text("done")),
     ]);
     let ids = visible_call_ids(&req, &[]);
     assert_eq!(

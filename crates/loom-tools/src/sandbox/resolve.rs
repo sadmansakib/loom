@@ -64,7 +64,9 @@ impl Sandbox {
     }
 
     /// The writable set: workspace, temp, cargo home, cargo target
-    /// dir, then grants.
+    /// dir, then grants. The Seatbelt profile takes it whole; bubblewrap
+    /// binds the parts separately (see `wrap_bubblewrap`).
+    #[cfg(any(target_os = "macos", test))]
     pub(super) fn writable(&self) -> Vec<PathBuf> {
         let mut dirs = vec![self.workspace.clone(), self.temp.clone()];
         if let Some(cargo_home) = &self.cargo_home {

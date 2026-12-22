@@ -8,7 +8,7 @@ use agent_client_protocol::v1::schema as acp;
 use loom_core::kernel::agent::TaskControl;
 use loom_core::kernel::id::SessionId as KernelSessionId;
 use loom_core::kernel::session::Session;
-use loom_core::{Engine, EngineConfig, ReasoningEffort};
+use loom_core::{Engine, EngineConfig};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::options::ServerOptions;
@@ -99,39 +99,15 @@ pub(crate) fn engine_config(
     workspace: std::path::PathBuf,
 ) -> EngineConfig {
     EngineConfig {
-        provider: options.provider.clone(),
-        model: options.model.clone(),
         base_url: options.base_url.clone(),
-        headers: Vec::new(),
-        models_url: None,
-        reasoning_effort: ReasoningEffort::default(),
-        account: None,
-        workspace,
-        system_prompt: None,
         max_turns: options.max_turns,
-        turn_budget: loom_core::kernel::agent::TurnBudget::default(),
-        task_budget: loom_core::kernel::agent::TaskBudget::default(),
-        context_editing: None,
-        db_path: options.db_path.clone(),
         persist: true,
-        read_only: false,
-        catalog: None,
-        scout: None,
-        routing: None,
-        stall_escalation_model: None,
-        background_commands: false,
-        symbols: false,
-        git: false,
-        skills: false,
-        native_skills_dir: None,
-        lessons: false,
-        mcp: false,
-        lsp: false,
-        budgets: loom_core::tools::ToolBudgets::default(),
-        prune: None,
-        autofix: false,
-        evidence_first: false,
-        evidence_tests: false,
+        ..EngineConfig::new(
+            options.provider.clone(),
+            options.model.clone(),
+            workspace,
+            options.db_path.clone(),
+        )
     }
 }
 

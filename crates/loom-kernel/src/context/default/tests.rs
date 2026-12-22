@@ -263,12 +263,7 @@ fn progressive_schedule_modulates_effort_by_turn() {
     let mut verifying = session();
     verifying
         .append_turn(
-            AssistantMessage {
-                content: "checking".into(),
-                reasoning: None,
-                tool_calls: vec![call("v1", "verify")],
-                stop_reason: StopReason::ToolCalls,
-            },
+            AssistantMessage::calling("checking", vec![call("v1", "verify")]),
             vec![result_for("v1")],
         )
         .unwrap();

@@ -10,6 +10,7 @@ mod assembly;
 mod budgets;
 mod config;
 mod error;
+mod escalation;
 mod evidence;
 mod open;
 mod overrides;
@@ -24,9 +25,9 @@ pub use budgets::{
     BUDGET_ENV_VARS, PRUNE_ENV_VARS, TURN_BUDGET_ENV_VARS, budgets_with_env, prune_with_env,
     turn_budget_with_env,
 };
-pub use config::EngineConfig;
 #[cfg(test)]
 pub(crate) use config::test_config;
+pub use config::{EngineConfig, EscalationWorkspace};
 pub use error::EngineError;
 pub use overrides::{EngineOverrides, ProviderHook, deny_tools_with_env};
 
@@ -66,6 +67,8 @@ pub struct Engine {
     /// `EngineConfig::stall_escalation_model` names a model — same
     /// registry, system prompt, and effort schedule as `agent`.
     stall_escalation: Option<RoutedAgent>,
+    /// Where an escalation retry starts from.
+    stall_escalation_workspace: EscalationWorkspace,
     /// The session database path, kept so escalation can fork a
     /// stalled session (persist branch only: a memory-only engine
     /// has nothing to fork and never escalates).

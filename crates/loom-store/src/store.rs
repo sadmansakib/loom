@@ -89,17 +89,6 @@ impl SqliteStore {
         Ok(base.join("loom").join("loom.db"))
     }
 
-    /// Opens the database at [`SqliteStore::default_path`].
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`SqliteStore::default_path`] and
-    /// [`SqliteStore::open`] (missing environment, unusable file,
-    /// rejected `PRAGMA`, failed migration).
-    pub fn open_default() -> Result<Self, StoreError> {
-        Self::open(Self::default_path()?)
-    }
-
     fn from_connection(mut connection: Connection) -> Result<Self, StoreError> {
         connection.busy_timeout(BUSY_TIMEOUT).map_err(backend)?;
         // `journal_mode` reports the mode it settled on as a row; WAL is a

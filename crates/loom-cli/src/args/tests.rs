@@ -530,6 +530,28 @@ fn stall_escalation_model_is_opt_in() {
 }
 
 #[test]
+fn stall_escalation_workspace_needs_a_model() {
+    let run = |extra: &[&str]| {
+        let mut argv = vec!["loom", "run", "--provider", "glm", "--model", "glm-5"];
+        argv.extend(["--stall-escalation-workspace", "before-last-edit"]);
+        argv.extend(extra);
+        argv.push("work");
+        Cli::try_parse_from(argv)
+    };
+    assert!(run(&[]).is_err());
+    let cli = run(&["--stall-escalation-model", "glm-5-max"]).expect("parses");
+    let Command::Run(args) = cli.command.expect("command") else {
+        panic!("expected `run`");
+    };
+    assert_eq!(
+        args.flags
+            .stall_escalation_workspace
+            .map(loom_core::EscalationWorkspace::from),
+        Some(loom_core::EscalationWorkspace::BeforeLastEdit)
+    );
+}
+
+#[test]
 fn bg_commands_is_opt_in_and_shared_by_run_and_chat() {
     // The flag registers the detached-command tools; the byte-off
     // default keeps headless runs (eval harnesses included) free

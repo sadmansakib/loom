@@ -1,13 +1,11 @@
 #[cfg(target_os = "linux")]
-use super::bubblewrap::find_bwrap;
+use super::bubblewrap::{SYSTEM_MOUNTS, find_bwrap};
 
 /// Probes that the platform's sandbox wrapper can actually start a
 /// process — before a task runs, not at the first `run_command`.
 ///
-/// On Linux this executes the same smoke invocation CI uses (see
-/// `.github/workflows/ci.yml`): `bwrap --die-with-parent --new-session
-/// --unshare-pid --unshare-net --ro-bind-try /usr /usr --proc /proc
-/// --tmpfs /tmp -- true`. A host whose kernel/AppArmor policy denies
+/// On Linux this runs `true` under the namespaces and system mounts that
+/// real commands get (`SYSTEM_MOUNTS`). A host whose kernel/AppArmor policy denies
 /// unprivileged user namespaces — Ubuntu 24.04+ by default — fails here
 /// with actionable remediation instead of failing every sandboxed
 /// command mid-task with a bare `bwrap: setting up uid map: Permission
@@ -32,8 +30,8 @@ pub fn preflight() -> Result<(), String> {
     }
 }
 
-/// The Linux probe: locate `bwrap`, run the CI smoke command, and map a
-/// setup failure through [`bwrap_remediation`].
+/// The Linux probe: locate `bwrap`, run `true` in a minimal sandbox, and
+/// map a setup failure through [`bwrap_remediation`].
 #[cfg(target_os = "linux")]
 fn linux_preflight() -> Result<(), String> {
     let Some(bwrap) = find_bwrap() else {
@@ -46,24 +44,15 @@ fn linux_preflight() -> Result<(), String> {
                 .to_owned(),
         );
     };
-    // The exact CI smoke shape, so what passes CI passes preflight.
-    let probe = [
-        "--die-with-parent",
-        "--new-session",
-        "--unshare-pid",
-        "--unshare-net",
-        "--ro-bind-try",
-        "/usr",
-        "/usr",
-        "--proc",
-        "/proc",
-        "--tmpfs",
-        "/tmp",
-        "--",
-        "true",
-    ];
     let output = std::process::Command::new(&bwrap)
-        .args(probe)
+        .args([
+            "--die-with-parent",
+            "--new-session",
+            "--unshare-pid",
+            "--unshare-net",
+        ])
+        .args(SYSTEM_MOUNTS)
+        .args(["--", "true"])
         .output()
         .map_err(|error| format!("failed to start the sandbox probe ({bwrap}): {error}"))?;
     if output.status.success() {

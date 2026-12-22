@@ -54,7 +54,7 @@ fn skip_unless(binary: &str) -> bool {
 }
 
 async fn attach(dir: &Path) -> LspAttachment {
-    let attachment = attach_lsp(dir).await;
+    let attachment = attach_lsp(dir, None).await;
     assert!(
         !attachment.servers.is_empty(),
         "no server attached; menu: {:?}",
@@ -233,7 +233,7 @@ async fn typescript_definition_and_diagnostics() {
         "export function helper(value: number): number {\n  return value + 1;\n}\n\nexport const bad: number = \"no\";\n",
     )
     .unwrap();
-    let attachment = attach_lsp(&dir).await;
+    let attachment = attach_lsp(&dir, None).await;
     if attachment.servers.is_empty() {
         eprintln!(
             "skipping: typescript-language-server did not attach (needs a TypeScript 5.x install); menu: {:?}",

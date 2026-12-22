@@ -227,6 +227,9 @@ so the shortcut set can be audited, not guessed at.
   stronger one, on the same provider.
 - `--stall-escalation-model`: a task that stalls past a nudge is
   retried on a fork of the session with a stronger model.
+  `--stall-escalation-workspace` picks the files it starts from:
+  `continue` (default), `session-start`, or `before-last-edit`. The
+  stalled files are saved first and put back if the retry fails.
 - `--reasoning-effort` (default `high`) is sent explicitly on every
   request.
 - Best-of-N (`--best-of N`, 2–8): parallel worktree rollouts with

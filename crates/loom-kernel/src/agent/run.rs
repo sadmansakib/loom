@@ -21,7 +21,7 @@ use crate::artifact_gc::now_millis;
 use crate::context::{ContextCensus, ContextError, PruneCheckpoint};
 use crate::event::{EventKind, EventSink};
 use crate::id::TaskId;
-use crate::model::StopReason;
+use crate::model::{ModelRequest, StopReason};
 use crate::session::{Session, TaskRecord, TerminalTaskStatus};
 use crate::transcript::{AssistantMessage, Item, ToolStatus};
 use std::sync::{Arc, Mutex};
@@ -349,6 +349,9 @@ impl Agent {
         // byte-stable between triggers (one cache miss per trigger). It is
         // per-task loop state, not agent state.
         let mut prune_checkpoint: Option<PruneCheckpoint> = None;
+        // The last compiled request, kept to report whether the next one
+        // still extends it (prompt-cache prefix stability).
+        let mut last_request: Option<ModelRequest> = None;
 
         // Loop-owned reaction to tool failures (§13): the loop, not the
         // model, decides whether a failed attempt may be repeated. An
@@ -686,17 +689,20 @@ impl Agent {
                     context_budget: budget,
                     census: compiled.census,
                     remaining_budget: self.budget.remaining(accounting, started.elapsed()),
+                    prefix_stable: last_request
+                        .as_ref()
+                        .map(|last| compiled.request.extends(last)),
                 },
             );
             // Partial move: `request` moves out, `census` (Copy) stays readable
             // for the `EndTurn` return.
             let stubbed_calls = compiled.stubbed_calls;
-            let request = compiled.request;
+            let request: &ModelRequest = last_request.insert(compiled.request);
 
             // b. Stream with bounded retry (§6.3). Only a `Completed` event
             //    produces a response; failed attempts leave no trace.
             let response = self
-                .stream_with_retry(&request, task_id, sink, &hard, control, accounting)
+                .stream_with_retry(request, task_id, sink, &hard, control, accounting)
                 .await?;
             accounting.usage = accounting.usage + response.usage;
             let assistant = response.message;
@@ -748,7 +754,7 @@ impl Agent {
                     let results = self
                         .execute_batch(
                             &assistant.tool_calls,
-                            &request,
+                            request,
                             &stubbed_calls,
                             task_id,
                             sink,

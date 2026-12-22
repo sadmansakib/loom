@@ -5,13 +5,8 @@
 //! shape (including the stable-prefix cache breakpoint), SSE assembly,
 //! usage accounting, and error classification.
 
-// Integration tests sit outside Clippy.toml's allow-*-in-tests reach
-// (rust-clippy#13981); unwrap/expect/panic are correct test behavior.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use futures::StreamExt;
-use loom_kernel::model::{
-    ContextEditingHint, Message, ModelEvent, ModelProvider, ModelRequest, ModelStream, StopReason,
-};
+use crate::common::{collect, expect_completed, expect_error, joined_text};
+use loom_kernel::model::{ContextEditingHint, Message, ModelProvider, ModelRequest, StopReason};
 use loom_kernel::transcript::{ToolArguments, ToolCall, ToolCallId};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -29,15 +24,8 @@ fn provider_at(base_url: &str) -> AnthropicProvider {
 /// A minimal user request for `model` with no tools.
 fn plain_request(model: &str) -> ModelRequest {
     ModelRequest {
-        model: model.into(),
-        messages: vec![Message::User { text: "hi".into() }],
-        tools: vec![],
-        max_tokens: None,
-        temperature: None,
-        stable_prefix_messages: None,
-        context_editing: None,
-        reasoning_effort: None,
         session_id: Some("0192e4c1-7f8a-7abc-8def-0123456789ab".to_owned()),
+        ..ModelRequest::new(model, vec![Message::User { text: "hi".into() }])
     }
 }
 
@@ -74,40 +62,6 @@ async fn mount_sse(server: &MockServer, body: String) {
         )
         .mount(server)
         .await;
-}
-
-async fn collect(
-    stream: ModelStream<'_>,
-) -> Vec<Result<ModelEvent, loom_kernel::model::ModelError>> {
-    stream.collect().await
-}
-
-fn expect_completed(
-    events: &[Result<ModelEvent, loom_kernel::model::ModelError>],
-) -> loom_kernel::model::ModelResponse {
-    let Some(Ok(ModelEvent::Completed(response))) = events.last() else {
-        panic!("expected a completed response, got {events:?}");
-    };
-    response.clone()
-}
-
-fn expect_error(
-    events: &[Result<ModelEvent, loom_kernel::model::ModelError>],
-) -> &loom_kernel::model::ModelError {
-    match events.last() {
-        Some(Err(error)) => error,
-        other => panic!("expected an error, got {other:?}"),
-    }
-}
-
-fn joined_text(events: &[Result<ModelEvent, loom_kernel::model::ModelError>]) -> String {
-    let mut text = String::new();
-    for event in events {
-        if let Ok(ModelEvent::TextDelta(delta)) = event {
-            text.push_str(delta);
-        }
-    }
-    text
 }
 
 #[tokio::test]

@@ -5,19 +5,20 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 impl Sandbox {
     pub(super) fn wrap_bubblewrap(&self, program: &str, args: &[String]) -> (String, Vec<String>) {
-        let wrapper = find_bwrap().unwrap_or_else(|| "bwrap".to_owned());
+        let bwrap = find_bwrap().unwrap_or_else(|| "bwrap".to_owned());
         // Every directory outside the workspace is optional: its absence
         // must not abort the sandbox (see `bubblewrap_argv`).
         let optional: Vec<PathBuf> = self
             .cargo_home
             .iter()
+            .chain(&self.cargo_target_dir)
             .cloned()
             .chain(self.grants.extra_writable.iter().cloned())
             .collect();
         let home = std::env::var_os("HOME").map(|home| home.to_string_lossy().into_owned());
         let protected = self.protected();
         let secrets = self.home_secrets();
-        let wrapped = bubblewrap_argv(
+        let command_line = bubblewrap_argv(
             program,
             args,
             &BubblewrapWritable {
@@ -30,7 +31,7 @@ impl Sandbox {
             self.grants.network,
             home.as_deref(),
         );
-        (wrapper, wrapped)
+        (bwrap, command_line)
     }
 }
 
@@ -45,6 +46,51 @@ pub(super) struct BubblewrapWritable<'a> {
     /// `TMPDIR`: the same tolerance as `optional`.
     pub(super) temp: &'a Path,
 }
+
+/// Devices, `/proc`, a scratch `/tmp`, and the read-only system roots every
+/// sandbox starts from. `preflight` probes with the same list, so a host
+/// that passes it can run commands. Hosts with a merged `/usr` still need
+/// `/lib64` and friends: they hold the dynamic loader's path.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) const SYSTEM_MOUNTS: &[&str] = &[
+    "--dev",
+    "/dev",
+    "--proc",
+    "/proc",
+    "--tmpfs",
+    "/tmp",
+    "--ro-bind-try",
+    "/usr",
+    "/usr",
+    // Rustup toolchains and cargo/rustup shims are commonly
+    // installed under /usr/local (including SWE-bench images).
+    // Keep the installation visible but read-only; Cargo's
+    // configured home is mounted separately as writable.
+    "--ro-bind-try",
+    "/usr/local",
+    "/usr/local",
+    "--ro-bind-try",
+    "/lib",
+    "/lib",
+    "--ro-bind-try",
+    "/lib64",
+    "/lib64",
+    "--ro-bind-try",
+    "/bin",
+    "/bin",
+    "--ro-bind-try",
+    "/sbin",
+    "/sbin",
+    "--ro-bind-try",
+    "/etc",
+    "/etc",
+    "--ro-bind-try",
+    "/opt",
+    "/opt",
+    "--ro-bind-try",
+    "/nix",
+    "/nix",
+];
 
 /// Assembles the bwrap invocation: the wrapper's own options, then the
 /// COMMAND and its arguments.
@@ -91,50 +137,7 @@ pub(super) fn bubblewrap_argv(
     if !network {
         wrapped.push("--unshare-net".to_owned());
     }
-    wrapped.extend(
-        [
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--tmpfs",
-            "/tmp",
-            "--ro-bind-try",
-            "/usr",
-            "/usr",
-            // Rustup toolchains and cargo/rustup shims are commonly
-            // installed under /usr/local (including SWE-bench images).
-            // Keep the installation visible but read-only; Cargo's
-            // configured home is mounted separately as writable below.
-            "--ro-bind-try",
-            "/usr/local",
-            "/usr/local",
-            "--ro-bind-try",
-            "/lib",
-            "/lib",
-            "--ro-bind-try",
-            "/lib64",
-            "/lib64",
-            "--ro-bind-try",
-            "/bin",
-            "/bin",
-            "--ro-bind-try",
-            "/sbin",
-            "/sbin",
-            "--ro-bind-try",
-            "/etc",
-            "/etc",
-            "--ro-bind-try",
-            "/opt",
-            "/opt",
-            "--ro-bind-try",
-            "/nix",
-            "/nix",
-        ]
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect::<Vec<_>>(),
-    );
+    wrapped.extend(SYSTEM_MOUNTS.iter().map(|s| (*s).to_owned()));
     // The home directory stays readable; only the writable set is
     // bind-mounted read-write.
     if let Some(home) = home {
@@ -163,8 +166,15 @@ pub(super) fn bubblewrap_argv(
     // `--bind-try` skips a missing source and still binds a present
     // one read-write, which is the intended grant either way.
     for dir in writable.optional {
+        // A plain bind is mounted `nodev`, so a granted device (git needs
+        // `/dev/null`) could not even be opened.
+        let flag = if dir.starts_with("/dev") {
+            "--dev-bind-try"
+        } else {
+            "--bind-try"
+        };
         let dir = dir.to_string_lossy().into_owned();
-        wrapped.extend(["--bind-try", &dir, &dir].iter().map(|s| (*s).to_owned()));
+        wrapped.extend([flag, &dir, &dir].iter().map(|s| (*s).to_owned()));
     }
     // /tmp is a tmpfs mounted above; this bind only matters when
     // TMPDIR points somewhere else, and is optional for the same
@@ -176,8 +186,15 @@ pub(super) fn bubblewrap_argv(
     // `--ro-bind-try` shadows the workspace bind at that subtree and
     // writes to `.loom`, `.cargo`, or git's config/hooks land on a
     // read-only mount. `-try` keeps a fresh workspace without `.git`
-    // (or without `.loom`) from aborting the sandbox.
+    // (or without `.loom`) from aborting the sandbox. It forgives only a
+    // missing path, though: in a linked worktree `.git` is a file, so
+    // `.git/config` fails with ENOTDIR and has to be left out here.
     for path in protected {
+        if std::fs::symlink_metadata(path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotADirectory)
+        {
+            continue;
+        }
         let path = path.to_string_lossy().into_owned();
         wrapped.extend(
             ["--ro-bind-try", &path, &path]

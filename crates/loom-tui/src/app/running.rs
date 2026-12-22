@@ -110,6 +110,7 @@ impl App {
         self.finish_task(&mut events, result, &sink, &view);
         self.reducer.reconcile_session(&session);
         self.active = Some((engine, session));
+        self.refresh_idle_facts();
         self.need_draw = true;
         Ok(Flow::Continue)
     }
@@ -164,6 +165,14 @@ impl App {
             let had_notice = self.notice.is_some();
             tick_notice(&mut self.notice, &mut self.notice_clock, false);
             pacing.dirty |= had_notice && self.notice.is_none();
+            if self
+                .pending_approval
+                .as_ref()
+                .is_some_and(approval::Request::is_abandoned)
+            {
+                self.pending_approval = None;
+                pacing.dirty = true;
+            }
             // Skip the draw while input is queued: the select below drains
             // the burst, then one draw catches up.
             let input_queued = input_poll.is_none() && event::poll(Duration::ZERO)?;
@@ -264,6 +273,7 @@ impl App {
                     context_selected: 0,
                     context_command: None,
                     config: &self.config,
+                    idle: self.idle,
                     session_id: Some(view.session_id.as_str()),
                     capabilities: self.picker_state.selected().capabilities,
                     workspace: &view.workspace,
@@ -382,6 +392,11 @@ impl App {
         // the key is not theirs.
         let pending_is_write =
             matches!(self.pending_approval, Some(approval::Request::Write { .. }));
+        // An answer that covers several files has no single text to edit.
+        let editable = matches!(
+            &self.pending_approval,
+            Some(approval::Request::Write { proposal, .. }) if proposal.is_editable()
+        );
         let pending_is_ask = matches!(self.pending_approval, Some(approval::Request::Ask { .. }));
         // Keys that land in the first moments after the prompt appears were
         // almost certainly meant for the composer (the user was mid-word).
@@ -390,15 +405,11 @@ impl App {
             self.input.text.is_empty()
                 && self.approval_shown_at.elapsed() >= approval::ANSWER_GRACE,
         );
-        if pending_is_write
+        if editable
             && answer == Some('e')
-            && let Some(approval::Request::Write {
-                path,
-                content,
-                reply,
-            }) = self.pending_approval.take()
+            && let Some(approval::Request::Write { proposal, reply }) = self.pending_approval.take()
         {
-            let decision = match approval::edit_proposal(&content) {
+            let decision = match approval::edit_proposal(&proposal.content) {
                 Some(edited) => loom_core::tools::WriteDecision::Edit(edited),
                 None => loom_core::tools::WriteDecision::Decline,
             };
@@ -406,7 +417,7 @@ impl App {
             // matches it, so repaint everything on return.
             terminal.clear()?;
             self.reducer
-                .note_event(format!("ApprovalDecided {path} edited"));
+                .note_event(format!("ApprovalDecided {} edited", proposal.path));
             let _ = reply.send(decision);
             return Ok(true);
         }
@@ -415,7 +426,7 @@ impl App {
         {
             if pending_is_write
                 && let Some(decision) = approval::decision_for_key(*answer)
-                && let Some(approval::Request::Write { path, reply, .. }) =
+                && let Some(approval::Request::Write { proposal, reply }) =
                     self.pending_approval.take()
             {
                 if *answer == 'a' {
@@ -423,7 +434,8 @@ impl App {
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                 }
                 self.reducer.note_event(format!(
-                    "ApprovalDecided {path} {}",
+                    "ApprovalDecided {} {}",
+                    proposal.path,
                     if decision == loom_core::tools::WriteDecision::Decline {
                         "declined"
                     } else {

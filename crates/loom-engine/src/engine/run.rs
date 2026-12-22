@@ -9,7 +9,8 @@ use loom_kernel::store::SessionStore;
 use loom_kernel::transcript::ItemIndex;
 use loom_store::SqliteStore;
 
-use super::Engine;
+use super::escalation::{self, RetryStart};
+use super::{Engine, EscalationWorkspace};
 
 /// Counts [`EventKind::LoopNudge`] emissions for one run while
 /// forwarding every event untouched (roadmap item 36): escalation
@@ -99,6 +100,7 @@ impl Engine {
         // persistence wrapper, so stored streams stay byte-identical.
         crate::estimate::warm_up().await;
         let input_text: String = input.into();
+        let task_start = session.transcript.len();
         let observer = StallObserver::new(sink);
         let outcome = match &self.events {
             Some(store) => {
@@ -123,7 +125,7 @@ impl Engine {
             return outcome;
         }
         match self
-            .escalate_stall(session, &input_text, sink, control)
+            .escalate_stall(session, task_start, &input_text, sink, control)
             .await
         {
             Some(summary) => Ok(summary),
@@ -131,45 +133,124 @@ impl Engine {
         }
     }
 
-    /// Roadmap item 36's retry: fork the stalled session at its tip
-    /// and run the escalation agent on the fork. The original session
-    /// is never modified; a failed escalation returns `None` so the
-    /// caller reports the original error (never-worse). Requires a
-    /// persisting engine — a fork needs the durable store.
+    /// Roadmap item 36's retry: fork the stalled session and run the
+    /// escalation agent on the fork, from the workspace state
+    /// `stall_escalation_workspace` asks for. The original session is
+    /// never modified; a failed escalation puts the stalled files back
+    /// and returns `None` so the caller reports the original error
+    /// (never-worse). Requires a persisting engine — a fork needs the
+    /// durable store.
     async fn escalate_stall(
         &self,
-        session: &mut Session,
+        session: &Session,
+        task_start: usize,
         input: &str,
         sink: &dyn EventSink,
         control: &TaskControl,
     ) -> Option<TaskSummary> {
         let escalation = self.stall_escalation.as_ref()?;
         let db_path = self.db_path.as_ref()?.clone();
-        let fork_id = SessionId::new();
-        #[allow(clippy::cast_possible_truncation)] // transcript lengths stay far below u32::MAX
-        let boundary = ItemIndex::from(session.transcript.len() as u32);
-        let store = SqliteStore::open(db_path).ok()?;
-        store.fork(&session.id, boundary, &fork_id).ok()?;
-        let mut forked = self.load_session(&fork_id).ok()??;
-        // Attribution lands in the decision footer (the routing
-        // notice's channel); the fork id makes the retry resumable.
-        if let Some(record) = session.tasks.last() {
-            sink.emit(
-                record.id,
-                EventKind::HarnessNotice {
-                    category: "escalation".to_string(),
-                    detail: format!(
-                        "stalled after nudge; forked to {fork_id}, retrying with {}",
-                        escalation.model
+        let task_id = session.tasks.last()?.id;
+        let start = self
+            .prepare_retry(session, task_start, db_path.clone())
+            .await;
+        let summary = match self.fork_at(&session.id, start.boundary, &db_path) {
+            Some(mut forked) => {
+                // Attribution lands in the decision footer (the routing
+                // notice's channel); the fork id makes the retry resumable.
+                emit_escalation(
+                    sink,
+                    task_id,
+                    format!(
+                        "stalled after nudge; forked to {}{}, retrying with {}",
+                        forked.id, start.note, escalation.model
+                    ),
+                );
+                escalation
+                    .agent
+                    .run_task(&mut forked, input.to_string(), sink, control)
+                    .await
+                    .ok()
+            }
+            None => None,
+        };
+        if summary.is_none()
+            && let Some(stalled) = start.stalled
+        {
+            let id = stalled.point.id.clone();
+            let undone =
+                tokio::task::spawn_blocking(move || crate::workspace::apply_recovery(&stalled))
+                    .await;
+            emit_escalation(
+                sink,
+                task_id,
+                match undone {
+                    Ok(Ok(saved)) => format!(
+                        "the retry failed; put the stalled files back \
+                         (the retry's files are recovery point {})",
+                        saved.id
+                    ),
+                    Ok(Err(error)) => format!(
+                        "the retry failed and the stalled files could not be \
+                         put back: {error}; they are recovery point {id}"
+                    ),
+                    Err(error) => format!(
+                        "the retry failed and putting the stalled files back \
+                         was interrupted: {error}; they are recovery point {id}"
                     ),
                 },
             );
         }
-        escalation
-            .agent
-            .run_task(&mut forked, input.to_string(), sink, control)
-            .await
-            .ok()
+        summary
+    }
+
+    /// Restores the workspace for the retry, off the async workers. A
+    /// refused restore degrades to the as-is retry with the reason.
+    async fn prepare_retry(
+        &self,
+        session: &Session,
+        task_start: usize,
+        db_path: std::path::PathBuf,
+    ) -> RetryStart {
+        let mode = self.stall_escalation_workspace;
+        if mode == EscalationWorkspace::Continue {
+            return RetryStart::as_is(session, String::new());
+        }
+        let stalled = session.clone();
+        let workspace = self.workspace.clone();
+        let prepared = tokio::task::spawn_blocking(move || {
+            let store = SqliteStore::open(db_path).map_err(|error| error.to_string())?;
+            let checkpoint = store
+                .start_checkpoint(&stalled.id)
+                .map_err(|error| error.to_string())?;
+            escalation::prepare(
+                mode,
+                &stalled,
+                task_start,
+                &workspace,
+                checkpoint.as_ref(),
+                &store,
+            )
+        })
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()));
+        prepared.unwrap_or_else(|reason| {
+            RetryStart::as_is(session, format!(" with the workspace as it is ({reason})"))
+        })
+    }
+
+    /// Forks `source` at `boundary` in the durable store and loads it.
+    fn fork_at(
+        &self,
+        source: &SessionId,
+        boundary: usize,
+        db_path: &std::path::Path,
+    ) -> Option<Session> {
+        let fork_id = SessionId::new();
+        let boundary = ItemIndex::from(u32::try_from(boundary).ok()?);
+        let store = SqliteStore::open(db_path).ok()?;
+        store.fork(source, boundary, &fork_id).ok()?;
+        self.load_session(&fork_id).ok()?
     }
 
     /// [`Engine::run_task`]'s body, driven against whichever sink the
@@ -327,6 +408,17 @@ impl Engine {
             );
         }
     }
+}
+
+/// Puts one `escalation` line in the decision footer.
+fn emit_escalation(sink: &dyn EventSink, task_id: TaskId, detail: String) {
+    sink.emit(
+        task_id,
+        EventKind::HarnessNotice {
+            category: "escalation".to_owned(),
+            detail,
+        },
+    );
 }
 
 /// Polls the background-job registry while the loop runs (roadmap

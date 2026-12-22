@@ -17,9 +17,35 @@ use loom_kernel::model::{
 };
 use serde_json::Value;
 
-use crate::http::TimeoutConfig;
+use crate::http::{TimeoutConfig, body_excerpt};
 use crate::openai_wire::{ChatChunk, ChunkAccumulator, DONE_MARKER, FinalizePolicy};
 use crate::sse::SseDecoder;
+
+/// The connection settings of a [`WireEndpoint`].
+pub(crate) struct Connection<'a> {
+    /// Provider name: used for synthesized tool-call ids and errors.
+    pub name: &'static str,
+    /// HTTP client to send with.
+    pub client: &'a reqwest::Client,
+    /// API base URL, without `/chat/completions`.
+    pub base_url: &'a str,
+    /// Bearer token sent in the `Authorization` header.
+    pub api_key: &'a str,
+    /// Liveness timeouts.
+    pub timeouts: TimeoutConfig,
+}
+
+/// The OpenAI-convention status mapping shared by every adapter.
+pub(crate) fn default_status_kind(status: reqwest::StatusCode) -> ModelErrorKind {
+    match status.as_u16() {
+        401 | 403 => ModelErrorKind::Auth,
+        402 | 429 => ModelErrorKind::RateLimited,
+        408 => ModelErrorKind::Transport,
+        503 => ModelErrorKind::Overloaded,
+        _ if status.is_client_error() => ModelErrorKind::InvalidRequest,
+        _ => ModelErrorKind::Server,
+    }
+}
 
 /// A configured OpenAI-compatible endpoint.
 ///
@@ -27,34 +53,48 @@ use crate::sse::SseDecoder;
 ///
 /// [`ModelProvider::stream`]: loom_kernel::model::ModelProvider::stream
 pub(crate) trait WireEndpoint: Clone + Send + Sync + 'static {
-    /// Provider name: used for synthesized tool-call ids and errors.
-    fn name(&self) -> &str;
+    /// Where and how to send: the settings every adapter has.
+    fn connection(&self) -> Connection<'_>;
 
-    /// HTTP client to send with.
-    fn client(&self) -> &reqwest::Client;
-
-    /// Fully-built `POST` URL for chat completions.
-    fn endpoint_url(&self) -> String;
-
-    /// Bearer token sent in the `Authorization` header.
-    fn api_key(&self) -> &str;
+    /// Fully-built `POST` URL for chat completions. Tolerates a trailing
+    /// slash on the base URL: `//chat/completions` is a 404 on some
+    /// proxies.
+    fn endpoint_url(&self) -> String {
+        let base_url = self.connection().base_url.trim_end_matches('/');
+        format!("{base_url}/chat/completions")
+    }
 
     /// Serialized request body for this request.
     fn request_body(&self, request: &ModelRequest) -> Value;
 
-    /// Extra request headers (attribution, proxies). Empty when none.
-    fn extra_headers(&self) -> Vec<(reqwest::header::HeaderName, String)>;
+    /// Extra request headers (attribution, proxies). Empty by default.
+    fn extra_headers(&self) -> Vec<(reqwest::header::HeaderName, String)> {
+        Vec::new()
+    }
 
-    /// Liveness timeouts.
-    fn timeouts(&self) -> TimeoutConfig;
+    /// Kind of a non-success HTTP status, given a bounded body excerpt.
+    /// Adapters override only the statuses their API documents
+    /// differently and fall back to [`default_status_kind`].
+    fn status_kind(status: reqwest::StatusCode, _body: &str) -> ModelErrorKind {
+        default_status_kind(status)
+    }
 
-    /// Classifies a non-success HTTP status together with a bounded
-    /// body excerpt.
-    fn classify_status(status: reqwest::StatusCode, body: &str) -> ModelError;
+    /// Builds the error for a non-success HTTP status. The body excerpt
+    /// is best-effort: it carries `error.message` for logs and the CLI.
+    fn classify_status(status: reqwest::StatusCode, body: &str) -> ModelError {
+        ModelError::new(
+            Self::status_kind(status, body),
+            format!("HTTP {status}: {}", body_excerpt(body)),
+        )
+        .with_http_status(status.as_u16())
+    }
 
     /// Maps a wire `finish_reason` that means transport/overload failure
-    /// rather than why the model stopped, if any.
-    fn in_stream_failure(reason: &str) -> Option<ModelErrorKind>;
+    /// rather than why the model stopped. None by default: an unknown
+    /// reason reads as why the model stopped, which is the safe reading.
+    fn in_stream_failure(_reason: &str) -> Option<ModelErrorKind> {
+        None
+    }
 
     /// Classifies an error object carried *inside* the stream (some
     /// providers report a failure as a chunk rather than an HTTP status).
@@ -159,7 +199,7 @@ fn policy<P: WireEndpoint>(provider: &P) -> FinalizePolicy<'_> {
     FinalizePolicy {
         classify_in_stream: &P::in_stream_failure,
         classify_wire_error: &P::classify_wire_error,
-        id_prefix: provider.name(),
+        id_prefix: provider.connection().name,
         dialect_usage: &P::dialect_usage,
     }
 }
@@ -434,13 +474,13 @@ async fn step<P: WireEndpoint>(
                 0,
                 (
                     reqwest::header::AUTHORIZATION,
-                    format!("Bearer {}", provider.api_key()),
+                    format!("Bearer {}", provider.connection().api_key),
                 ),
             );
             let response = match send_request(
-                provider.client(),
+                provider.connection().client,
                 url,
-                provider.timeouts(),
+                provider.connection().timeouts,
                 headers,
                 body,
             )
@@ -450,7 +490,7 @@ async fn step<P: WireEndpoint>(
                 Err(error) => return Some((Err(error), State::Done)),
             };
             if !response.status().is_success() {
-                let idle = provider.timeouts().idle;
+                let idle = provider.connection().timeouts.idle;
                 return Some((
                     Err(non_success_error(response, idle, P::classify_status).await),
                     State::Done,
@@ -512,7 +552,7 @@ async fn step<P: WireEndpoint>(
             // byte flow (keep-alive comments reset it), the stall window
             // measures dispatched events (they do not). Whichever expiry
             // comes first decides the error.
-            let window = read_window(provider.timeouts(), last_progress);
+            let window = read_window(provider.connection().timeouts, last_progress);
             match tokio::time::timeout(window.window, body_stream.next()).await {
                 Err(_) if window.content_stall => {
                     log_finish_reason(&accumulator);

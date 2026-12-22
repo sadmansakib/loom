@@ -112,11 +112,13 @@ async fn rollback_on_mid_batch_failure() {
                 bytes: b"original".to_vec(),
             },
             before_images: Vec::new(),
+            preview: Vec::new(),
         },
         PlannedOp {
             op: PlanOp::Create { path: doomed },
             undo: Undo::RemoveFile(barrier.join("inner.txt")),
             before_images: Vec::new(),
+            preview: Vec::new(),
         },
     ];
     let err = apply_plan(plan, dir.path())
@@ -165,6 +167,7 @@ async fn effects_carry_relative_keys_and_before_images() {
                 bytes: b"fn old() {}\n".to_vec(),
             },
             before_images: vec![BeforeImage::captured("src/lib.rs", lib_ref.clone())],
+            preview: Vec::new(),
         },
         PlannedOp {
             op: PlanOp::Delete { path: late },
@@ -173,6 +176,7 @@ async fn effects_carry_relative_keys_and_before_images() {
                 bytes: b"late".to_vec(),
             },
             before_images: vec![BeforeImage::absent("notes.txt")],
+            preview: Vec::new(),
         },
     ];
     let root = dir.path().canonicalize().unwrap();
@@ -225,3 +229,96 @@ async fn undo_restores_replaced_rename_target() {
     assert_eq!(std::fs::read_to_string(&to).unwrap(), "clobbered original");
 }
 use super::text::line_start_offsets;
+
+#[test]
+fn a_preview_shows_only_the_touched_lines() {
+    let text = "fn one() {}\nkeep\nfn two() { one() }\n";
+    let edits = [edit(2, 11, 14, "single"), edit(0, 3, 6, "single")];
+    let pair = |old: &str, new: &str| (old.to_owned(), new.to_owned());
+    assert_eq!(
+        preview_lines(text, &edits, false).unwrap(),
+        [
+            pair("fn one() {}", "fn single() {}"),
+            pair("fn two() { one() }", "fn two() { single() }"),
+        ]
+    );
+    // A UTF-8 server may name a byte inside a character.
+    assert!(preview_lines("é", &[edit(0, 1, 1, "")], true).is_err());
+}
+
+#[test]
+fn a_plan_names_every_file_it_moves_empties_or_deletes() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let bytes = |name: &str| Undo::WriteBytes {
+        path: root.join(name),
+        bytes: Vec::new(),
+    };
+    let planned = |op, undo| PlannedOp {
+        op,
+        undo,
+        before_images: Vec::new(),
+        preview: Vec::new(),
+    };
+    let path = |name: &str| root.join(name);
+    let proposal = describe_plan(
+        &[
+            planned(
+                PlanOp::Create { path: path("a") },
+                Undo::RemoveFile(path("a")),
+            ),
+            planned(PlanOp::Create { path: path("b") }, bytes("b")),
+            planned(PlanOp::Delete { path: path("c") }, bytes("c")),
+            planned(
+                PlanOp::Rename {
+                    from: path("d"),
+                    to: path("e"),
+                },
+                Undo::RenameBack {
+                    from: path("d"),
+                    to: path("e"),
+                    replaced: Some(Vec::new()),
+                },
+            ),
+        ],
+        &root,
+    );
+    assert_eq!(
+        proposal.file_operations,
+        [
+            "create a",
+            "empty b",
+            "delete c",
+            "move d → e (replaces the existing file)"
+        ]
+    );
+    assert_eq!(proposal.path, "a");
+    assert_eq!(proposal.other_files, ["b", "c", "d"]);
+    assert!(!proposal.is_editable());
+}
+
+#[tokio::test]
+async fn a_plan_is_stale_once_a_file_it_touches_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let path = root.join("a.txt");
+    let absent = Undo::RemoveFile(path.clone());
+    let target = Undo::RenameBack {
+        from: root.join("b.txt"),
+        to: path.clone(),
+        replaced: None,
+    };
+    let holds_old = Undo::WriteBytes {
+        path: path.clone(),
+        bytes: b"old".to_vec(),
+    };
+    absent.ensure_current(&root).await.unwrap();
+    target.ensure_current(&root).await.unwrap();
+    holds_old.ensure_current(&root).await.unwrap_err();
+    std::fs::write(&path, "old").unwrap();
+    holds_old.ensure_current(&root).await.unwrap();
+    absent.ensure_current(&root).await.unwrap_err();
+    target.ensure_current(&root).await.unwrap_err();
+    std::fs::write(&path, "new").unwrap();
+    holds_old.ensure_current(&root).await.unwrap_err();
+}

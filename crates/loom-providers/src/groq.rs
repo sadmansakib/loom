@@ -56,16 +56,16 @@
 use std::sync::Arc;
 
 use loom_kernel::model::{
-    ModelCapabilities, ModelError, ModelErrorKind, ModelProvider, ModelRequest, ModelStream,
+    ModelCapabilities, ModelErrorKind, ModelProvider, ModelRequest, ModelStream,
 };
 
 use serde_json::Value;
 
 use crate::deepseek::ReasoningEffort;
-use crate::http::{TimeoutConfig, body_excerpt, build_client};
+use crate::http::{TimeoutConfig, build_client};
 use crate::openai_wire::{REASONING_FIELD_PLAIN, WireOptions, build_request_body};
 use crate::secret::SecretString;
-use crate::wire_stream::{WireEndpoint, stream_endpoint};
+use crate::wire_stream::{Connection, WireEndpoint, default_status_kind, stream_endpoint};
 
 /// Default Groq API base URL.
 pub const DEFAULT_BASE_URL: &str = "https://api.groq.com/openai/v1";
@@ -150,14 +150,6 @@ impl GroqProvider {
             client,
         })
     }
-
-    /// Classifies an HTTP status per the Groq error model.
-    ///
-    /// Test-only alias for [`WireEndpoint::classify_status`].
-    #[cfg(test)]
-    fn classify_status(status: reqwest::StatusCode, body: &str) -> ModelError {
-        <Self as WireEndpoint>::classify_status(status, body)
-    }
 }
 
 /// Capability table from the Groq model pages (fetched 2026-10-18 and
@@ -222,23 +214,14 @@ fn effort_for(effort: ReasoningEffort) -> &'static str {
 }
 
 impl WireEndpoint for GroqProvider {
-    fn name(&self) -> &str {
-        PROVIDER_NAME
-    }
-
-    fn client(&self) -> &reqwest::Client {
-        &self.client
-    }
-
-    fn endpoint_url(&self) -> String {
-        format!(
-            "{}/chat/completions",
-            self.config.base_url.trim_end_matches('/')
-        )
-    }
-
-    fn api_key(&self) -> &str {
-        self.config.api_key.expose()
+    fn connection(&self) -> Connection<'_> {
+        Connection {
+            name: PROVIDER_NAME,
+            client: &self.client,
+            base_url: &self.config.base_url,
+            api_key: self.config.api_key.expose(),
+            timeouts: self.config.timeouts,
+        }
     }
 
     fn request_body(&self, request: &ModelRequest) -> Value {
@@ -256,23 +239,6 @@ impl WireEndpoint for GroqProvider {
         )
     }
 
-    fn extra_headers(&self) -> Vec<(reqwest::header::HeaderName, String)> {
-        Vec::new()
-    }
-
-    fn timeouts(&self) -> TimeoutConfig {
-        self.config.timeouts
-    }
-
-    /// Groq documents no in-stream failure `finish_reason` values (the
-    /// stream reasons are `stop`, `length`, `tool_calls`,
-    /// `function_call`); none are mapped, so an unknown reason reads as
-    /// why the model stopped. A real mid-stream failure arrives as
-    /// `x_groq.error` instead.
-    fn in_stream_failure(_reason: &str) -> Option<ModelErrorKind> {
-        None
-    }
-
     /// Groq's reasoning dialect (`reasoning`, not `reasoning_content`),
     /// on both the request and the stream read.
     fn reasoning_field(&self) -> Option<&'static str> {
@@ -283,19 +249,12 @@ impl WireEndpoint for GroqProvider {
     /// nested error objects, HTTP-status-led, plus the two Groq-specific
     /// codes — 498 (flex tier at capacity, retryable) and 499 (caller
     /// cancelled, not retryable).
-    fn classify_status(status: reqwest::StatusCode, body: &str) -> ModelError {
-        let kind = match status.as_u16() {
-            400 | 404 | 422 => ModelErrorKind::InvalidRequest,
-            401 | 403 => ModelErrorKind::Auth,
-            402 | 429 => ModelErrorKind::RateLimited,
-            408 => ModelErrorKind::Transport,
-            498 | 503 => ModelErrorKind::Overloaded,
+    fn status_kind(status: reqwest::StatusCode, _body: &str) -> ModelErrorKind {
+        match status.as_u16() {
+            498 => ModelErrorKind::Overloaded,
             499 => ModelErrorKind::Cancelled,
-            _ if status.is_client_error() => ModelErrorKind::InvalidRequest,
-            _ => ModelErrorKind::Server,
-        };
-        ModelError::new(kind, format!("HTTP {status}: {}", body_excerpt(body)))
-            .with_http_status(status.as_u16())
+            _ => default_status_kind(status),
+        }
     }
 }
 
@@ -394,25 +353,21 @@ mod tests {
     fn request_body_uses_the_plain_reasoning_field() {
         let provider = GroqProvider::new(GroqConfig::new("groq-secret-value")).expect("client");
         let request = ModelRequest {
-            model: "openai/gpt-oss-120b".to_owned(),
-            messages: vec![loom_kernel::model::Message::Assistant(
-                loom_kernel::transcript::AssistantMessage {
-                    content: "ok".to_owned(),
-                    reasoning: Some(loom_kernel::transcript::ReasoningTrace {
-                        text: "because".to_owned(),
-                        provider_data: None,
-                    }),
-                    tool_calls: Vec::new(),
-                    stop_reason: loom_kernel::model::StopReason::EndTurn,
-                },
-            )],
-            tools: Vec::new(),
             max_tokens: Some(64),
-            temperature: None,
-            stable_prefix_messages: None,
-            context_editing: None,
-            reasoning_effort: None,
-            session_id: None,
+            ..ModelRequest::new(
+                "openai/gpt-oss-120b",
+                vec![loom_kernel::model::Message::Assistant(
+                    loom_kernel::transcript::AssistantMessage {
+                        content: "ok".to_owned(),
+                        reasoning: Some(loom_kernel::transcript::ReasoningTrace {
+                            text: "because".to_owned(),
+                            provider_data: None,
+                        }),
+                        tool_calls: Vec::new(),
+                        stop_reason: loom_kernel::model::StopReason::EndTurn,
+                    },
+                )],
+            )
         };
         let body = provider.request_body(&request);
         assert_eq!(body["reasoning_effort"], "high", "default effort");

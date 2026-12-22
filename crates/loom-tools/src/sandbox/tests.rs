@@ -743,3 +743,48 @@ fn remediation_leaves_ordinary_failures_alone() {
         None
     );
 }
+
+#[test]
+fn bubblewrap_binds_a_granted_device_as_a_device() {
+    let argv = bubblewrap_argv(
+        "git",
+        &[],
+        &BubblewrapWritable {
+            workspace: Path::new("/ws"),
+            optional: &[PathBuf::from("/dev/null")],
+            temp: Path::new("/tmp"),
+        },
+        &[],
+        &[],
+        false,
+        None,
+    );
+    let null = ["/dev/null".to_owned(), "/dev/null".to_owned()];
+    assert!(bind_pairs(&argv, "--dev-bind-try").contains(&null));
+    assert!(!bind_pairs(&argv, "--bind-try").contains(&null));
+}
+
+/// A linked worktree's `.git` is a file; bwrap aborts on a bind below it.
+#[test]
+fn bubblewrap_skips_control_state_below_a_worktree_git_file() {
+    let worktree = tempfile::tempdir().expect("tempdir");
+    std::fs::write(worktree.path().join(".git"), "gitdir: /elsewhere\n").expect("git file");
+    let below_file = worktree.path().join(".git/config");
+    let missing = worktree.path().join(".loom");
+    let argv = bubblewrap_argv(
+        "make",
+        &[],
+        &BubblewrapWritable {
+            workspace: worktree.path(),
+            optional: &[],
+            temp: Path::new("/tmp"),
+        },
+        &[below_file.clone(), missing.clone()],
+        &[],
+        false,
+        None,
+    );
+    let bound = |path: &Path| argv.iter().any(|arg| Path::new(arg) == path);
+    assert!(!bound(&below_file), "{argv:?}");
+    assert!(bound(&missing), "{argv:?}");
+}

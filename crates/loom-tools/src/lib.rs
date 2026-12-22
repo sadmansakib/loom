@@ -7,6 +7,7 @@
 //! the tool engine's sequential mode (§10). `.gitignore` participates only as
 //! a *discovery* filter in [`SearchTool`] — never as authorization (§9.2).
 
+mod approval;
 mod artifact_read;
 mod atomic;
 mod autofix;
@@ -42,6 +43,7 @@ mod verify_runner;
 mod window;
 mod write_file;
 
+pub use approval::{WriteApproval, WriteDecision, WriteProposal};
 pub use artifact_read::ArtifactReadTool;
 pub use background::{BackgroundJobs, CommandStatusTool, RunBackgroundTool};
 pub use budget::ToolBudgets;
@@ -60,4 +62,4 @@ pub use search::SearchTool;
 pub use skills::LoadSkillTool;
 pub use symbols::{ReplaceSymbolTool, SymbolsOverviewTool, enclosing_symbol_cues};
 pub use verify::VerifyTool;
-pub use write_file::{WriteApproval, WriteDecision, WriteFileTool};
+pub use write_file::WriteFileTool;

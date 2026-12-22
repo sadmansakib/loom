@@ -19,14 +19,14 @@
 use std::sync::Arc;
 
 use loom_kernel::model::{
-    ModelCapabilities, ModelError, ModelErrorKind, ModelProvider, ModelRequest, ModelStream,
+    ModelCapabilities, ModelErrorKind, ModelProvider, ModelRequest, ModelStream,
 };
 use serde_json::Value;
 
-use crate::http::{TimeoutConfig, body_excerpt, build_client};
+use crate::http::{TimeoutConfig, build_client};
 use crate::openai_wire::{WireOptions, build_request_body};
 use crate::secret::SecretString;
-use crate::wire_stream::{WireEndpoint, stream_endpoint};
+use crate::wire_stream::{Connection, WireEndpoint, default_status_kind, stream_endpoint};
 
 /// Default `DeepSeek` API base URL.
 pub const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
@@ -211,26 +211,6 @@ impl DeepSeekProvider {
             client,
         })
     }
-
-    /// Classifies `DeepSeek`'s in-stream failure `finish_reason` values —
-    /// conditions that are transport/overload failures, not why the
-    /// model stopped generating.
-    ///
-    /// Test-only alias for [`WireEndpoint::in_stream_failure`]; the
-    /// adapter trait is the single implementation.
-    #[cfg(test)]
-    fn in_stream_failure(reason: &str) -> Option<ModelErrorKind> {
-        <Self as WireEndpoint>::in_stream_failure(reason)
-    }
-
-    /// Classifies an HTTP status per the `DeepSeek` error model
-    /// (HTTP-status only; no business codes).
-    ///
-    /// Test-only alias for [`WireEndpoint::classify_status`].
-    #[cfg(test)]
-    fn classify_status(status: reqwest::StatusCode, body: &str) -> ModelError {
-        <Self as WireEndpoint>::classify_status(status, body)
-    }
 }
 
 /// Capability table mirroring the published `DeepSeek` "Models & Pricing"
@@ -260,25 +240,14 @@ pub fn model_capabilities(model: &str) -> Option<ModelCapabilities> {
 }
 
 impl WireEndpoint for DeepSeekProvider {
-    fn name(&self) -> &str {
-        PROVIDER_NAME
-    }
-
-    fn client(&self) -> &reqwest::Client {
-        &self.client
-    }
-
-    fn endpoint_url(&self) -> String {
-        // Tolerate a trailing slash: `https://host/` + path would
-        // otherwise produce `//chat/completions`, which some proxies 404.
-        format!(
-            "{}/chat/completions",
-            self.config.base_url.trim_end_matches('/')
-        )
-    }
-
-    fn api_key(&self) -> &str {
-        self.config.api_key.expose()
+    fn connection(&self) -> Connection<'_> {
+        Connection {
+            name: PROVIDER_NAME,
+            client: &self.client,
+            base_url: &self.config.base_url,
+            api_key: self.config.api_key.expose(),
+            timeouts: self.config.timeouts,
+        }
     }
 
     fn request_body(&self, request: &ModelRequest) -> Value {
@@ -298,14 +267,6 @@ impl WireEndpoint for DeepSeekProvider {
                 reasoning_field: None,
             },
         )
-    }
-
-    fn extra_headers(&self) -> Vec<(reqwest::header::HeaderName, String)> {
-        Vec::new()
-    }
-
-    fn timeouts(&self) -> TimeoutConfig {
-        self.config.timeouts
     }
 
     /// Classifies `DeepSeek`'s in-stream failure `finish_reason` values —
@@ -341,22 +302,12 @@ impl WireEndpoint for DeepSeekProvider {
 
     /// Classifies an HTTP status per the `DeepSeek` error model
     /// (HTTP-status only; no business codes).
-    fn classify_status(status: reqwest::StatusCode, body: &str) -> ModelError {
-        let kind = match status.as_u16() {
-            400 | 422 => ModelErrorKind::InvalidRequest,
-            401 => ModelErrorKind::Auth,
+    fn status_kind(status: reqwest::StatusCode, _body: &str) -> ModelErrorKind {
+        match status.as_u16() {
             402 => ModelErrorKind::QuotaExhausted,
-            408 => ModelErrorKind::Transport,
-            429 => ModelErrorKind::RateLimited,
-            503 => ModelErrorKind::Overloaded,
-            _ if status.is_client_error() => ModelErrorKind::InvalidRequest,
-            _ => ModelErrorKind::Server,
-        };
-        // Body text is included best-effort; the shape is verified live
-        // (live-verified: OpenAI-style error object) and needs no
-        // parsing — the excerpt carries error.message for logs/CLI.
-        ModelError::new(kind, format!("HTTP {status}: {}", body_excerpt(body)))
-            .with_http_status(status.as_u16())
+            403 => ModelErrorKind::InvalidRequest,
+            _ => default_status_kind(status),
+        }
     }
 }
 

@@ -347,9 +347,12 @@ mod tests {
     fn a_hanging_credential_command_times_out_and_names_the_command() {
         // A shortened deadline stands in for the shipped 30 s one;
         // the run must return at the deadline, not after `sleep 60`.
+        // `; true` makes every shell fork, so `sleep` outlives the shell and
+        // keeps the output pipe open.
         let started = std::time::Instant::now();
-        let error = run_command_with_timeout("sleep 60", std::time::Duration::from_millis(200))
-            .expect_err("must time out");
+        let error =
+            run_command_with_timeout("sleep 60; true", std::time::Duration::from_millis(200))
+                .expect_err("must time out");
         assert!(matches!(error, AuthError::CommandTimeout { .. }), "{error}");
         // The error names the command, never its output.
         let message = error.to_string();

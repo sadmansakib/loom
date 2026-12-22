@@ -8,20 +8,11 @@ use loom_kernel::store::EventStore;
 async fn a_persisted_run_also_persists_its_event_stream() {
     let base = tempfile::tempdir().expect("tempdir");
     let workspace = rename_fixture(base.path());
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = workspace;
-    config.db_path = base.path().join("loom.db");
     config.persist = true;
-    let engine = Engine::open_with(
-        config,
-        EngineOverrides {
-            provider: Some(Box::new(FakeProvider::scripted(vec![
-                FakeProvider::end_turn_script("done"),
-            ]))),
-            ..EngineOverrides::default()
-        },
-    )
-    .expect("engine");
+    let engine = Engine::open_with(config, replay(vec![FakeProvider::end_turn_script("done")]))
+        .expect("engine");
 
     let (sink, mut receiver) = loom_kernel::event::ChannelEventSink::new();
     let mut session = engine.new_session();
@@ -71,19 +62,15 @@ async fn a_persisted_run_also_persists_its_event_stream() {
 async fn a_second_writer_cannot_drive_a_leased_session() {
     let base = tempfile::tempdir().expect("tempdir");
     let workspace = rename_fixture(base.path());
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = workspace;
-    config.db_path = base.path().join("loom.db");
     config.persist = true;
     let engine = Engine::open_with(
         config,
-        EngineOverrides {
-            provider: Some(Box::new(FakeProvider::scripted(vec![
-                FakeProvider::end_turn_script("done"),
-                FakeProvider::end_turn_script("done again"),
-            ]))),
-            ..EngineOverrides::default()
-        },
+        replay(vec![
+            FakeProvider::end_turn_script("done"),
+            FakeProvider::end_turn_script("done again"),
+        ]),
     )
     .expect("engine");
 
@@ -162,18 +149,14 @@ async fn a_second_writer_cannot_drive_a_leased_session() {
 async fn capability_resolution_surfaces_once_per_engine() {
     let base = tempfile::tempdir().expect("tempdir");
     let workspace = rename_fixture(base.path());
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = workspace.clone();
-    config.db_path = base.path().join("loom.db");
     let engine = Engine::open_with(
         config,
-        EngineOverrides {
-            provider: Some(Box::new(FakeProvider::scripted(vec![
-                FakeProvider::end_turn_script("done"),
-                FakeProvider::end_turn_script("done again"),
-            ]))),
-            ..EngineOverrides::default()
-        },
+        replay(vec![
+            FakeProvider::end_turn_script("done"),
+            FakeProvider::end_turn_script("done again"),
+        ]),
     )
     .expect("engine");
 

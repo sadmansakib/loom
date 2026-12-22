@@ -9,15 +9,13 @@
 //! behaviours (EOF tolerance, idle timeouts, stop normalization) are
 //! covered against `DeepSeek` and are not duplicated here.
 
-// Integration tests sit outside Clippy.toml's allow-*-in-tests reach
-// (rust-clippy#13981); unwrap/expect/panic are correct test behavior.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use std::time::Duration;
 
-use futures::StreamExt;
-use loom_kernel::model::{
-    Message, ModelError, ModelErrorKind, ModelEvent, ModelProvider, ModelRequest, StopReason,
+use crate::common::{
+    collect, data_event, done_event, expect_completed, expect_error, joined_text, mount_sse,
+    request, sse,
 };
+use loom_kernel::model::{ModelErrorKind, ModelProvider, StopReason};
 use loom_kernel::tool::ToolSpec;
 use loom_providers::{
     OpenRouterCatalog, OpenRouterConfig, OpenRouterProvider, TimeoutConfig, parse_catalog,
@@ -68,49 +66,6 @@ fn provider_at(base_url: &str) -> OpenRouterProvider {
     .unwrap()
 }
 
-/// A minimal user request for `model` with no tools.
-fn plain_request(model: &str) -> ModelRequest {
-    ModelRequest {
-        model: model.into(),
-        messages: vec![Message::User { text: "hi".into() }],
-        tools: vec![],
-        max_tokens: None,
-        temperature: None,
-        stable_prefix_messages: None,
-        context_editing: None,
-        reasoning_effort: None,
-        session_id: None,
-    }
-}
-
-fn data_event(payload: &Value) -> String {
-    payload.to_string()
-}
-
-fn sse(events: &[String]) -> String {
-    let mut body = String::new();
-    for event in events {
-        body.push_str("data: ");
-        body.push_str(event);
-        body.push_str("\n\n");
-    }
-    body
-}
-
-fn done() -> String {
-    "[DONE]".into()
-}
-
-async fn mount_sse(server: &MockServer, body: String) {
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_raw(body.into_bytes(), "text/event-stream"),
-        )
-        .mount(server)
-        .await;
-}
-
 /// A complete text response: one delta, then a finish with usage.
 fn text_response(text: &str) -> String {
     sse(&[
@@ -119,40 +74,8 @@ fn text_response(text: &str) -> String {
             "choices": [{"delta": {}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 11, "completion_tokens": 4}
         })),
-        done(),
+        done_event(),
     ])
-}
-
-async fn collect(
-    stream: loom_kernel::model::ModelStream<'_>,
-) -> Vec<Result<ModelEvent, ModelError>> {
-    stream.collect().await
-}
-
-fn expect_completed(
-    events: &[Result<ModelEvent, ModelError>],
-) -> loom_kernel::model::ModelResponse {
-    let Some(Ok(ModelEvent::Completed(response))) = events.last() else {
-        panic!("expected a completed response, got {events:?}");
-    };
-    response.clone()
-}
-
-fn expect_error(events: &[Result<ModelEvent, ModelError>]) -> &ModelError {
-    match events.last() {
-        Some(Err(error)) => error,
-        other => panic!("expected an error, got {other:?}"),
-    }
-}
-
-fn joined_text(events: &[Result<ModelEvent, ModelError>]) -> String {
-    let mut text = String::new();
-    for event in events {
-        if let Ok(ModelEvent::TextDelta(delta)) = event {
-            text.push_str(delta);
-        }
-    }
-    text
 }
 
 #[tokio::test]
@@ -161,7 +84,7 @@ async fn streamed_text_completes_with_usage() {
     mount_sse(&server, text_response("Hello from OpenRouter")).await;
 
     let provider = provider_at(&server.uri());
-    let events = collect(provider.stream(&plain_request("vendor/free-model:free"))).await;
+    let events = collect(provider.stream(&request("vendor/free-model:free"))).await;
 
     assert_eq!(joined_text(&events), "Hello from OpenRouter");
     let response = expect_completed(&events);
@@ -187,13 +110,13 @@ async fn reported_cost_passes_through_for_paid_models() {
                     "cost": 0.000_018
                 }
             })),
-            done(),
+            done_event(),
         ]),
     )
     .await;
 
     let provider = provider_at(&server.uri());
-    let events = collect(provider.stream(&plain_request("vendor/paid-model"))).await;
+    let events = collect(provider.stream(&request("vendor/paid-model"))).await;
 
     let response = expect_completed(&events);
     assert_eq!(response.usage.cost_usd, Some(0.000_018));
@@ -205,7 +128,7 @@ async fn attribution_headers_and_bearer_auth_are_sent() {
     mount_sse(&server, text_response("ok")).await;
 
     let provider = provider_at(&server.uri());
-    let request = plain_request("vendor/free-model:free");
+    let request = request("vendor/free-model:free");
     let _ = collect(provider.stream(&request)).await;
 
     let requests = server.received_requests().await.expect("captured request");
@@ -229,7 +152,7 @@ async fn request_body_is_plain_openai() {
     mount_sse(&server, text_response("ok")).await;
 
     let provider = provider_at(&server.uri());
-    let _ = collect(provider.stream(&plain_request("vendor/free-model:free"))).await;
+    let _ = collect(provider.stream(&request("vendor/free-model:free"))).await;
 
     let requests = server.received_requests().await.expect("captured request");
     let body: Value = serde_json::from_slice(&requests[0].body).expect("request body is JSON");
@@ -253,7 +176,7 @@ async fn tools_are_advertised_when_present() {
         description: "List files".into(),
         parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
     };
-    let mut request = plain_request("vendor/free-model:free");
+    let mut request = request("vendor/free-model:free");
     request.tools = vec![tool];
 
     let provider = provider_at(&server.uri());
@@ -277,7 +200,7 @@ async fn credits_exhausted_is_permanent() {
         .await;
 
     let provider = provider_at(&server.uri());
-    let events = collect(provider.stream(&plain_request("vendor/paid-model"))).await;
+    let events = collect(provider.stream(&request("vendor/paid-model"))).await;
 
     let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::QuotaExhausted);
@@ -299,7 +222,7 @@ async fn rate_limit_is_retryable_and_honours_retry_after() {
         .await;
 
     let provider = provider_at(&server.uri());
-    let events = collect(provider.stream(&plain_request("vendor/free-model:free"))).await;
+    let events = collect(provider.stream(&request("vendor/free-model:free"))).await;
 
     let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::RateLimited);
@@ -319,7 +242,7 @@ async fn context_overflow_is_classified_not_generic() {
         .await;
 
     let provider = provider_at(&server.uri());
-    let events = collect(provider.stream(&plain_request("vendor/free-model:free"))).await;
+    let events = collect(provider.stream(&request("vendor/free-model:free"))).await;
 
     let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::ContextOverflow);
@@ -338,7 +261,7 @@ async fn auth_failure_is_permanent() {
         .await;
 
     let provider = provider_at(&server.uri());
-    let events = collect(provider.stream(&plain_request("vendor/free-model:free"))).await;
+    let events = collect(provider.stream(&request("vendor/free-model:free"))).await;
 
     let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::Auth);
@@ -355,13 +278,13 @@ async fn mid_stream_error_object_is_classified() {
             data_event(&json!({
                 "error": {"message": "upstream exploded", "code": 503}
             })),
-            done(),
+            done_event(),
         ]),
     )
     .await;
 
     let provider = provider_at(&server.uri());
-    let events = collect(provider.stream(&plain_request("vendor/free-model:free"))).await;
+    let events = collect(provider.stream(&request("vendor/free-model:free"))).await;
 
     let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::Overloaded);
@@ -377,13 +300,13 @@ async fn error_finish_reason_is_retryable() {
         sse(&[
             data_event(&json!({"choices": [{"delta": {"content": "x"}}]})),
             data_event(&json!({"choices": [{"delta": {}, "finish_reason": "error"}]})),
-            done(),
+            done_event(),
         ]),
     )
     .await;
 
     let provider = provider_at(&server.uri());
-    let events = collect(provider.stream(&plain_request("vendor/free-model:free"))).await;
+    let events = collect(provider.stream(&request("vendor/free-model:free"))).await;
 
     let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::Server);
@@ -435,7 +358,7 @@ async fn tool_calls_stream_through_with_synthesized_ids() {
                 "choices": [{"delta": {}, "finish_reason": "tool_calls"}],
                 "usage": {"prompt_tokens": 5, "completion_tokens": 3}
             })),
-            done(),
+            done_event(),
         ]),
     )
     .await;
@@ -445,7 +368,7 @@ async fn tool_calls_stream_through_with_synthesized_ids() {
         description: "List files".into(),
         parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
     };
-    let mut request = plain_request("vendor/free-model:free");
+    let mut request = request("vendor/free-model:free");
     request.tools = vec![tool];
 
     let provider = provider_at(&server.uri());

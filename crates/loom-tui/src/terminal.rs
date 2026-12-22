@@ -62,6 +62,8 @@ pub(crate) struct LiveFrame<'a> {
     /// The `/command` being typed inside the context modal, if any.
     pub(crate) context_command: Option<ratatui::text::Line<'static>>,
     pub(crate) config: &'a EngineConfig,
+    /// Budgets and permissions for the idle sidebar.
+    pub(crate) idle: scene_views::IdleFacts,
     pub(crate) session_id: Option<&'a str>,
     pub(crate) capabilities: Option<ModelCapabilities>,
     pub(crate) workspace: &'a str,
@@ -98,6 +100,7 @@ pub(crate) fn draw_live(frame: &mut ratatui::Frame<'_>, view: &LiveFrame<'_>) {
         context_selected,
         ref context_command,
         config,
+        idle,
         session_id,
         capabilities,
         workspace,
@@ -159,11 +162,7 @@ pub(crate) fn draw_live(frame: &mut ratatui::Frame<'_>, view: &LiveFrame<'_>) {
             ),
             turn_limit: Some(config.max_turns),
             scene: None,
-            // TODO(loom-cli): fill tool permissions and non-turn budget
-            // defaults from the resolved policy once EngineConfig exposes
-            // them. Until then the idle sidebar shows the TUI's effective
-            // defaults (reads allowed, writes/shell ask, unbounded caps).
-            idle: scene_views::IdleFacts::default(),
+            idle,
             // The terminal's colour depth is a capability, resolved here
             // rather than read from the environment inside `draw`.
             depth: Some(crate::theme::Depth::detect()),
@@ -237,6 +236,7 @@ mod tests {
             context_selected: 0,
             context_command: None,
             config: &config,
+            idle: scene_views::IdleFacts::default(),
             session_id: None,
             capabilities: None,
             workspace: "~/work/loom",

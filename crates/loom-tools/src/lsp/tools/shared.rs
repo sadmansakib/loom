@@ -1,11 +1,13 @@
 use std::sync::Arc;
 
 use async_lsp::lsp_types;
-use loom_kernel::tool::{ToolContext, ToolError, ToolOutput, ToolSpec};
+use loom_kernel::tool::{ToolContext, ToolEffects, ToolError, ToolOutput, ToolSpec};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::approval::{APPROVAL_TIMEOUT, WriteApproval};
 use crate::budget::head_only;
+use crate::lsp::apply::{apply_approved_edit, apply_workspace_edit};
 use crate::lsp::client::LspServer;
 use crate::lsp::position::{locate_symbol, render_position};
 
@@ -17,9 +19,36 @@ pub(super) const HEAD_BYTES: usize = 16 * 1024;
 pub(crate) struct LspInner {
     /// Attached servers, spawn order.
     pub servers: Vec<Arc<LspServer>>,
+    /// Operator approval before rename or format touches disk. `None`
+    /// writes unattended.
+    pub approval: Option<WriteApproval>,
 }
 
 impl LspInner {
+    /// The execution budget of the tools that write: a gated call also
+    /// waits for a person.
+    pub(super) fn write_timeout(&self) -> Option<std::time::Duration> {
+        self.approval.is_some().then_some(APPROVAL_TIMEOUT)
+    }
+
+    /// Applies a server's edit, asking the operator first when a gate is
+    /// attached. Returns the effects and a note for the result line.
+    pub(super) async fn apply(
+        &self,
+        ctx: &ToolContext,
+        server: &LspServer,
+        edit: &lsp_types::WorkspaceEdit,
+    ) -> Result<(ToolEffects, String), ToolError> {
+        let artifacts = ctx.artifacts.as_ref();
+        match &self.approval {
+            Some(approval) => apply_approved_edit(server, edit, artifacts, approval).await,
+            None => apply_workspace_edit(server, edit, artifacts)
+                .await
+                .map(|effects| (effects, String::new()))
+                .map_err(ToolError::Execution),
+        }
+    }
+
     pub(super) fn pick_server(&self, path: &str) -> Result<Arc<LspServer>, ToolError> {
         self.servers
             .iter()
@@ -153,9 +182,9 @@ pub(super) fn spec_of(
     }
 }
 
-/// Declares one read tool: struct + constructor + cached spec. The
-/// `Tool` impl stays per-tool (single, non-conflicting) because each
-/// `call` body is unique.
+/// Declares one read tool: struct, constructor, cached spec, and the
+/// `Tool` impl. The tool itself supplies only
+/// `async fn run(&LspInner, &ToolContext, $input)`.
 macro_rules! lsp_read_tool {
     ($ty:ident, $name:literal, $desc:literal, $input:ty) => {
         pub struct $ty {
@@ -171,6 +200,29 @@ macro_rules! lsp_read_tool {
             fn spec_ref() -> &'static ToolSpec {
                 static SPEC: OnceLock<ToolSpec> = OnceLock::new();
                 SPEC.get_or_init(|| spec_of($name, $desc, crate::schema::parameters::<$input>()))
+            }
+        }
+
+        impl loom_kernel::tool::Tool for $ty {
+            fn spec(&self) -> &ToolSpec {
+                Self::spec_ref()
+            }
+
+            fn is_read_only(&self) -> bool {
+                true
+            }
+
+            fn call(
+                &self,
+                input: serde_json::Value,
+                ctx: &ToolContext,
+            ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+                let ctx = ctx.clone();
+                Box::pin(async move {
+                    let input: $input = serde_json::from_value(input)
+                        .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
+                    Self::run(&self.inner, &ctx, input).await
+                })
             }
         }
     };

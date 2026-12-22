@@ -111,7 +111,7 @@ Invariants the session layer enforces (and tests):
    type; a second finish attempt cannot overwrite the recorded end reason.
 
 **Events** (`event.rs`) are the observation stream: `EventEnvelope`
-(`schema_version: 23`, per-sink monotonically increasing `sequence`,
+(`schema_version: 24`, per-sink monotonically increasing `sequence`,
 snake_case `type` tag). The persisting sink (`PersistingEventSink`)
 stores every kind *except* the per-token streams — `TextDelta` and
 `ReasoningDelta` forward live but are never written (review S4: they
@@ -133,7 +133,8 @@ compile boundary; v17 the pause-turn stop reason; v18
 `ApprovalRequested`/`ApprovalDecided`; v19 exact approval outcomes; v20
 the operator prune trigger; v21 envelope timestamps; v22 structured
 failure metadata (HTTP status, retry policy, failed-model details); v23
-the provider's idle-stream window on retries. All new fields are
+the provider's idle-stream window on retries; v24 whether a request
+extends the previous one unchanged (`ContextProgress.prefix_stable`). All new fields are
 additive, so older payloads still deserialize. A lock spans numbering
 and send, so arrival order equals sequence order even with concurrent
 emitters. The channel sink is
@@ -767,7 +768,10 @@ the decision lands in the footer as a `routing` HarnessNotice;
 `--stall-escalation-model MODEL` arms escalation-by-fork — a task
 that exhausts its turns or budget after a loop nudge is retried on a
 fork of the session with that model, the original session and error
-survive, and an `escalation` notice names the fork),
+survive, and an `escalation` notice names the fork;
+`--stall-escalation-workspace session-start|before-last-edit` cuts the
+fork and restores the files to that point first, keeping the stalled
+state as a recovery point that a failed retry puts back),
 `loom chat` (the same render
 across many tasks: one session held open at a prompt — lines typed
 while a task runs steer it at the next turn boundary, `/pause` and

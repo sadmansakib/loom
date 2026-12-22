@@ -127,15 +127,9 @@ async fn a_denied_tool_refuses_where_the_same_build_would_rewrite() {
             }
         };
         let provider = Box::new(FakeProvider::scripted(vec![
-            vec![Ok(ModelEvent::Completed(ModelResponse {
-                message: AssistantMessage {
-                    content: String::new(),
-                    reasoning: None,
-                    tool_calls: vec![call],
-                    stop_reason: StopReason::ToolCalls,
-                },
-                usage: Usage::default(),
-            }))],
+            vec![Ok(ModelEvent::Completed(ModelResponse::from(
+                AssistantMessage::calling("", vec![call]),
+            )))],
             FakeProvider::end_turn_script("done"),
         ]));
         let overrides = EngineOverrides::default().with_provider(provider);
@@ -174,4 +168,30 @@ async fn a_denied_tool_refuses_where_the_same_build_would_rewrite() {
 
     let (_kinds, body) = run(false).await;
     assert_eq!(body, "fn omega() {}\n", "the same build rewrites it");
+}
+
+/// The write-approval hook gates every built-in tool that writes
+/// model-authored text into a file.
+#[test]
+fn a_write_approval_gates_every_built_in_that_writes_files() {
+    let approval: loom_tools::WriteApproval =
+        Arc::new(|_| Box::pin(async { loom_tools::WriteDecision::Decline }));
+    for hook in [None, Some(&approval)] {
+        let built = build_registry(
+            &CommandPolicy::default(),
+            ToolBudgets::default(),
+            false,
+            None,
+            hook,
+        )
+        .expect("built-in registry");
+        for name in ["write_file", "edit_file", "replace_all"] {
+            let tool = built.get(name).expect("registered");
+            assert_eq!(
+                tool.requires_approval(&serde_json::json!({})),
+                hook.is_some(),
+                "{name}"
+            );
+        }
+    }
 }

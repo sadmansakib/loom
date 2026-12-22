@@ -44,17 +44,12 @@ pub(crate) fn compose_scout(
     policy: &CommandPolicy,
 ) -> Result<Agent, EngineError> {
     let child = EngineConfig {
-        provider: cfg.provider.clone(),
-        model: cfg.model.clone(),
         base_url: parent.base_url.clone(),
-        models_url: None,
         // Same inheritance as `base_url`: the child's requests keep
         // the run's gateway identity and correlation headers.
         headers: parent.headers.clone(),
         reasoning_effort: parent.reasoning_effort,
         account: parent.account.clone(),
-        workspace: workspace.to_path_buf(),
-        system_prompt: None,
         max_turns: cfg.max_turns,
         // Scout children keep a static ceiling: the staged budget is a
         // parent-loop policy, and a bounded read-only scout never has
@@ -67,28 +62,18 @@ pub(crate) fn compose_scout(
         // clearing, and the parent's context-editing choice must not
         // leak into the child's requests.
         context_editing: None,
-        db_path: parent.db_path.clone(),
-        persist: false,
         read_only: parent.read_only,
         catalog: parent.catalog.clone(),
-        scout: None,
-        routing: None,
-        stall_escalation_model: None,
-        background_commands: false,
-        symbols: false,
-        git: false,
-        skills: false,
-        native_skills_dir: None,
-        lessons: false,
-        mcp: false,
-        lsp: false,
         budgets: parent.budgets,
-        prune: None,
         // No autofix: the scout child is read-only (verify is filtered
         // out), and the one-shot path never enters a workspace loop.
         autofix: false,
-        evidence_first: false,
-        evidence_tests: false,
+        ..EngineConfig::new(
+            cfg.provider.clone(),
+            cfg.model.clone(),
+            workspace.to_path_buf(),
+            parent.db_path.clone(),
+        )
     };
     // Credential resolution mirrors the parent's (§18.3) — the scout
     // may live on a different provider with its own secret.
@@ -297,21 +282,29 @@ pub(crate) fn build_registry(
     )?;
     register(
         "edit_file",
-        Box::new(
-            EditFileTool::default()
+        Box::new({
+            let mut edit = EditFileTool::default()
                 .with_budgets(budgets)
                 .with_autofix(autofix)
-                .with_policy(policy.clone()),
-        ),
+                .with_policy(policy.clone());
+            if let Some(approval) = write_approval {
+                edit = edit.with_approval(Arc::clone(approval));
+            }
+            edit
+        }),
     )?;
     register(
         "replace_all",
-        Box::new(
-            ReplaceAllTool::default()
+        Box::new({
+            let mut replace = ReplaceAllTool::default()
                 .with_budgets(budgets)
                 .with_autofix(autofix)
-                .with_policy(policy.clone()),
-        ),
+                .with_policy(policy.clone());
+            if let Some(approval) = write_approval {
+                replace = replace.with_approval(Arc::clone(approval));
+            }
+            replace
+        }),
     )?;
     let mut run_command = RunCommandTool::with_policy(policy.clone()).with_budgets(budgets);
     let mut verify = VerifyTool::with_policy(policy.clone())

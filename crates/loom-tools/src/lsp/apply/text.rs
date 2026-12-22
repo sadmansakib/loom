@@ -94,6 +94,27 @@ pub(super) fn apply_text_edits(
     Ok(())
 }
 
+/// The lines a batch of text edits touches, before and after, for the
+/// approval prompt. `text` is the original document and `edits` a batch
+/// [`apply_text_edits`] accepted for it.
+pub(super) fn preview_lines(
+    text: &str,
+    edits: &[lsp_types::TextEdit],
+    utf8_positions: bool,
+) -> Result<Vec<(String, String)>, String> {
+    let mut ordered: Vec<&lsp_types::TextEdit> = edits.iter().collect();
+    ordered.sort_by_key(|edit| (edit.range.start.line, edit.range.start.character));
+    let mut changes = Vec::with_capacity(ordered.len());
+    for edit in ordered {
+        let (start, end) = range_to_bytes(text, &edit.range, utf8_positions)?;
+        if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return Err("edit range splits a character".to_string());
+        }
+        changes.push((start..end, edit.new_text.clone()));
+    }
+    Ok(crate::approval::changed_blocks(text, changes))
+}
+
 /// Extracts the plain [`lsp_types::TextEdit`]s from an edit list
 /// (annotated edits carry the same shape plus metadata we ignore).
 pub(super) fn plain_edits(

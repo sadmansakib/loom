@@ -30,6 +30,8 @@ use std::path::PathBuf;
 mod bubblewrap;
 mod preflight;
 mod resolve;
+// Tests check the profile text on every platform.
+#[cfg(any(target_os = "macos", test))]
 mod seatbelt;
 #[cfg(test)]
 mod tests;

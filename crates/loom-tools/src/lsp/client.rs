@@ -87,11 +87,6 @@ pub struct LspServer {
 }
 
 impl LspServer {
-    /// The push-diagnostics cache snapshot for one file.
-    pub fn cached_diagnostics(&self, path: &str) -> Vec<lsp_types::Diagnostic> {
-        self.cached_diagnostics_versioned(path).0
-    }
-
     /// The push-diagnostics cache snapshot for one file, plus the
     /// document version it was published against (None when the
     /// server omitted it). Callers compare against
@@ -106,13 +101,6 @@ impl LspServer {
             .diagnostics
             .lock()
             .map_or_default(|m| m.get(path).cloned().unwrap_or_default())
-    }
-
-    /// Files currently open (didOpen sent) — exposed for tests.
-    pub fn open_file_paths(&self) -> Vec<String> {
-        self.open_files
-            .lock()
-            .map_or_default(|m| m.keys().cloned().collect())
     }
 
     /// Language id for a file path, from the server's suffix map.

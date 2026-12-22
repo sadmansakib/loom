@@ -1,6 +1,8 @@
 use super::*;
+use crate::approval::WriteDecision;
 use loom_kernel::tool::Tool;
 use serde_json::json;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn temp_root() -> (tempfile::TempDir, PathBuf) {
@@ -249,4 +251,95 @@ async fn a_no_match_sweep_skips_verify() {
         output.content
     );
     assert!(output.effects.commands_run.is_empty(), "{output:?}");
+}
+
+/// A tool whose approval hook records what it was asked and answers
+/// `decision`.
+fn gated(decision: WriteDecision) -> (ReplaceAllTool, Arc<Mutex<Vec<WriteProposal>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&asked);
+    let approval: WriteApproval = Arc::new(move |proposal| {
+        log.lock().expect("log").push(proposal);
+        let decision = decision.clone();
+        Box::pin(async move { decision })
+    });
+    (ReplaceAllTool::default().with_approval(approval), asked)
+}
+
+/// Runs `tool` over two files that both hold `alpha`; returns their text.
+async fn sweep_two_files(tool: &ReplaceAllTool) -> (Result<ToolOutput, ToolError>, [String; 2]) {
+    let (_guard, root) = temp_root();
+    std::fs::write(root.join("a.txt"), "keep\nalpha alpha\n").expect("write");
+    std::fs::write(root.join("b.txt"), "alpha\n").expect("write");
+    let args = json!({"pattern": "alpha", "replacement": "omega"});
+    let result = tool
+        .call(args, &ctx(&root, &CancellationToken::new()))
+        .await;
+    let read = |name| std::fs::read_to_string(root.join(name)).expect("read");
+    (result, [read("a.txt"), read("b.txt")])
+}
+
+#[tokio::test]
+async fn a_sweep_asks_once_for_all_its_files() {
+    let (tool, asked) = gated(WriteDecision::Allow);
+    let (result, texts) = sweep_two_files(&tool).await;
+    result.expect("allowed");
+    assert_eq!(texts, ["keep\nomega omega\n", "omega\n"]);
+    let pair = |old: &str, new: &str| (old.to_owned(), new.to_owned());
+    assert_eq!(
+        *asked.lock().expect("log"),
+        [WriteProposal {
+            path: "a.txt".to_owned(),
+            content: String::new(),
+            replacements: vec![pair("alpha alpha", "omega omega"), pair("alpha", "omega")],
+            other_files: vec!["b.txt".to_owned()],
+            ..WriteProposal::default()
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_refused_or_edited_sweep_over_several_files_writes_nothing() {
+    for decision in [
+        WriteDecision::Decline,
+        WriteDecision::Edit("one text".to_owned()),
+    ] {
+        let (tool, _) = gated(decision);
+        let (result, texts) = sweep_two_files(&tool).await;
+        let err = result.expect_err("refused");
+        assert!(matches!(err, ToolError::Declined(_)), "{err}");
+        assert_eq!(texts, ["keep\nalpha alpha\n", "alpha\n"]);
+    }
+}
+
+#[tokio::test]
+async fn a_sweep_without_matches_never_asks() {
+    let (_guard, root) = temp_root();
+    std::fs::write(root.join("a.txt"), "beta\n").expect("write");
+    let (tool, asked) = gated(WriteDecision::Decline);
+    let args = json!({"pattern": "alpha", "replacement": "omega"});
+    let context = ctx(&root, &CancellationToken::new());
+    tool.call(args, &context).await.expect("nothing to do");
+    assert_eq!(asked.lock().expect("log").len(), 0);
+}
+
+#[test]
+fn preview_lines_agree_with_the_real_rewrite() {
+    // Every block covers the whole text here, so the pieces must add up to
+    // what `replace_all` writes: captures, shared lines, and matches that
+    // span or end on a newline.
+    for (pattern, replacement, text) in [
+        (r"(\w+)=(\w+)", "$2=$1", "a=b c=d"),
+        (r"a\nb", "x", "1a\nb2"),
+        (r"a\n", "x", "a\nb"),
+        ("^", "> ", "é"),
+    ] {
+        let regex = Regex::new(pattern).expect("regex");
+        let rewritten = regex.replace_all(text, replacement).into_owned();
+        assert_eq!(
+            preview_lines(&regex, text, replacement),
+            [(text.to_owned(), rewritten)],
+            "{pattern}"
+        );
+    }
 }

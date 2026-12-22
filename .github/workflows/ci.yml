@@ -22,6 +22,11 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # The Linux keyring store links libdbus through pkg-config.
+      - name: install the D-Bus headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
       - name: rustfmt
         run: cargo fmt --all --check
       # The workspace lints (`unsafe_code = forbid`, `missing_docs`,
@@ -41,20 +46,21 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
-      # `rust-version` is the floor the suite must stay green on. It was
-      # 1.88 until `uuid` 1.27 (v7 ids) declared 1.89, which made the
-      # declared floor unsatisfiable; the workspace now builds on 1.89.
-      - uses: dtolnay/rust-toolchain@1.89
+      # `rust-version` is the floor the suite must stay green on. Keep this
+      # pin equal to it in Cargo.toml: cargo refuses to build the
+      # workspace on anything older.
+      - uses: dtolnay/rust-toolchain@1.100
       - uses: Swatinem/rust-cache@v2
 
       # Every run_command/verify invocation on Linux is wrapped in bwrap,
       # so without it installed the loom-tools suite fails at spawn time
-      # instead of exercising the code it is about.
-      - name: install the Linux sandbox wrapper
+      # instead of exercising the code it is about. The Linux keyring
+      # store links libdbus through pkg-config.
+      - name: install the Linux sandbox wrapper and D-Bus headers
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo apt-get install -y --no-install-recommends bubblewrap libdbus-1-dev pkg-config
           bwrap --version
 
       # Ubuntu 24.04 runners restrict unprivileged user namespaces through
@@ -67,15 +73,18 @@ jobs:
 
       # Fail fast and legibly: if the sandbox still cannot be built here,
       # every command-execution test below would fail with a spawn error
-      # and say nothing about why.
+      # and say nothing about why. The binds mirror `bubblewrap_argv`:
+      # without `/lib64` the dynamic loader is missing and nothing runs.
       - name: prove the sandbox builds and runs
         if: runner.os == 'Linux'
         run: |
           bwrap --die-with-parent --new-session --unshare-pid --unshare-net \
-            --ro-bind-try /usr /usr --proc /proc --tmpfs /tmp -- true
+            --dev /dev --proc /proc --tmpfs /tmp --ro-bind-try /usr /usr \
+            --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 \
+            --ro-bind-try /bin /bin -- true
 
       - name: test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
   # Review F-07: eight RustSec advisories shipped in Cargo.lock with
   # nothing in CI to notice the next one. The lockfile is committed, so
@@ -91,7 +100,7 @@ jobs:
         with:
           tool: cargo-audit
       - name: audit Cargo.lock
-        run: cargo audit --locked
+        run: cargo audit
 
   deny:
     name: dependency policy
@@ -99,4 +108,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: EmbarkStudios/cargo-deny-action@v1
+      - uses: EmbarkStudios/cargo-deny-action@v2

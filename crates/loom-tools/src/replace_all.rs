@@ -12,6 +12,10 @@
 //! scheduler treats the call as a wildcard and serializes it against
 //! the rest of the turn — correct for a workspace-wide mutation.
 
+use crate::approval::{
+    APPROVAL_TIMEOUT, WriteApproval, WriteProposal, blocking, changed_blocks, ensure_unchanged,
+    operator_edit_note, resolve_approval,
+};
 use crate::budget::{ToolBudgets, head_only};
 use crate::confinement::{ensure_mutable, resolve_within};
 use crate::policy::CommandPolicy;
@@ -35,7 +39,7 @@ use tokio_util::sync::CancellationToken;
 const MAX_MATCHES: usize = 500;
 
 /// One workspace-wide regex rewrite, bounded and all-or-nothing.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct ReplaceAllTool {
     /// Output budgets (item 20.2): how much of the per-file summary
     /// survives before the standard omission marker.
@@ -45,6 +49,22 @@ pub struct ReplaceAllTool {
     autofix: bool,
     /// Workspace command policy consulted by the fused-verify path.
     policy: CommandPolicy,
+    /// Operator approval before anything touches disk. `None` writes
+    /// unattended.
+    approval: Option<WriteApproval>,
+}
+
+impl std::fmt::Debug for ReplaceAllTool {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `dyn Fn` has no `Debug`; report only whether a gate is attached.
+        formatter
+            .debug_struct("ReplaceAllTool")
+            .field("budgets", &self.budgets)
+            .field("autofix", &self.autofix)
+            .field("policy", &self.policy)
+            .field("approval", &self.approval.is_some())
+            .finish()
+    }
 }
 
 impl ReplaceAllTool {
@@ -67,6 +87,13 @@ impl ReplaceAllTool {
     #[must_use]
     pub fn with_policy(mut self, policy: CommandPolicy) -> Self {
         self.policy = policy;
+        self
+    }
+
+    /// Attaches the operator approval gate for rewrites.
+    #[must_use]
+    pub fn with_approval(mut self, approval: WriteApproval) -> Self {
+        self.approval = Some(approval);
         self
     }
 }
@@ -108,6 +135,14 @@ impl Tool for ReplaceAllTool {
         false
     }
 
+    fn requires_approval(&self, _input: &Value) -> bool {
+        self.approval.is_some()
+    }
+
+    fn timeout(&self) -> Option<std::time::Duration> {
+        self.approval.is_some().then_some(APPROVAL_TIMEOUT)
+    }
+
     fn call<'a>(
         &'a self,
         input: Value,
@@ -137,19 +172,25 @@ impl Tool for ReplaceAllTool {
             let walk_token = ctx.cancellation.child_token();
             let _walk_guard = walk_token.clone().drop_guard();
             let task_root = root.clone();
-            let outcome = tokio::task::spawn_blocking(move || {
-                rewrite_tree(
-                    &task_root,
-                    &rel_base,
-                    &scope,
-                    &regex,
-                    &replacement,
-                    artifacts.as_deref(),
-                    &walk_token,
-                )
+            let gated = self.approval.is_some();
+            let mut rewrite = blocking(move || {
+                propose_rewrite(&rel_base, &scope, &regex, &replacement, gated, &walk_token)
             })
-            .await
-            .map_err(|err| ToolError::Execution(format!("replace task failed: {err}")))??;
+            .await?;
+            if let Some(approval) = &self.approval
+                && !rewrite.files.is_empty()
+            {
+                ask_operator(approval, &mut rewrite).await?;
+            }
+            let outcome = blocking(move || {
+                if gated {
+                    for (path, original, _) in &rewrite.files {
+                        ensure_unchanged(&task_root, path, original)?;
+                    }
+                }
+                write_rewrite(&task_root, rewrite, artifacts.as_deref())
+            })
+            .await?;
             let scope = input.verify;
             // A no-match sweep wrote nothing, so there is nothing to
             // prove — skip the check rather than spend the turn on it.
@@ -184,21 +225,74 @@ struct Rewrite {
     occurrences: usize,
     skipped: usize,
     before_images: Vec<BeforeImage>,
+    /// Files whose text the operator changed before approving it.
+    operator_edited: Vec<String>,
 }
 
-/// Walks the scope, rewrites every matching file in memory, then hands
-/// the whole candidate set to the shared write pipeline. Nothing is
-/// written until the cap, the parse guard, and the pre-images are all
-/// settled.
-fn rewrite_tree(
-    root: &Path,
+/// A sweep computed in memory; nothing has reached the disk yet.
+struct RewriteProposal {
+    /// `(path, original text, rewritten text)` per matching file.
+    files: Vec<(PathBuf, String, String)>,
+    /// The `(old, new)` lines around each match, for the approval prompt.
+    /// Empty when nobody is asked.
+    preview: Vec<(String, String)>,
+    outcome: Rewrite,
+}
+
+/// Asks once for the whole sweep: a prompt per file would train the
+/// operator to stop reading them. Only a one-file sweep can be edited.
+async fn ask_operator(
+    approval: &WriteApproval,
+    rewrite: &mut RewriteProposal,
+) -> Result<(), ToolError> {
+    let mut paths = rewrite
+        .outcome
+        .per_file
+        .iter()
+        .map(|(path, _)| path.clone());
+    let path = paths.next().unwrap_or_default();
+    let other_files: Vec<String> = paths.collect();
+    let content = match rewrite.files.as_slice() {
+        [(_, _, text)] => text.clone(),
+        _ => String::new(),
+    };
+    let request = WriteProposal {
+        path: path.clone(),
+        content,
+        replacements: std::mem::take(&mut rewrite.preview),
+        other_files,
+        ..WriteProposal::default()
+    };
+    if let Some(edited) = resolve_approval(approval, "edit", request).await?
+        && let [(_, _, text)] = rewrite.files.as_mut_slice()
+    {
+        *text = edited;
+        rewrite.outcome.operator_edited.push(path);
+    }
+    Ok(())
+}
+
+/// The lines each match touches, before and after the rewrite.
+fn preview_lines(regex: &Regex, text: &str, replacement: &str) -> Vec<(String, String)> {
+    let changes = regex.captures_iter(text).filter_map(|captures| {
+        let range = captures.get(0)?.range();
+        let mut new = String::new();
+        captures.expand(replacement, &mut new);
+        Some((range, new))
+    });
+    changed_blocks(text, changes)
+}
+
+/// Walks the scope and rewrites every matching file in memory. `preview`
+/// also collects the changed lines for the approval prompt.
+fn propose_rewrite(
     rel_base: &Path,
     scope: &Path,
     regex: &Regex,
     replacement: &str,
-    artifacts: Option<&dyn ArtifactStore>,
+    preview: bool,
     cancellation: &CancellationToken,
-) -> Result<Rewrite, ToolError> {
+) -> Result<RewriteProposal, ToolError> {
     let mut candidates: Vec<(PathBuf, String, String)> = Vec::new();
     let mut per_file: Vec<(String, usize)> = Vec::new();
     let mut occurrences = 0usize;
@@ -231,23 +325,42 @@ fn rewrite_tree(
             "more than {MAX_MATCHES} matches; narrow `pattern` or `path`"
         )));
     }
-    let mut before_images = Vec::new();
-    if !candidates.is_empty() {
-        // `replace_all` expands captures against the loaded text; the
-        // candidate vector already holds it, so rewrite in place.
-        for (_, text, new_text) in &mut candidates {
-            *new_text = regex.replace_all(text, replacement).into_owned();
+    // `replace_all` expands captures against the loaded text; the
+    // candidate vector already holds it, so rewrite in place.
+    let mut changed = Vec::new();
+    for (_, text, new_text) in &mut candidates {
+        *new_text = regex.replace_all(text, replacement).into_owned();
+        if preview {
+            changed.extend(preview_lines(regex, text, replacement));
         }
-        let (written, images) = crate::edit_file::write_touched(root, &candidates, artifacts)?;
-        debug_assert_eq!(written.len(), per_file.len());
-        before_images = images;
     }
-    Ok(Rewrite {
-        per_file,
-        occurrences,
-        skipped,
-        before_images,
+    Ok(RewriteProposal {
+        files: candidates,
+        preview: changed,
+        outcome: Rewrite {
+            per_file,
+            occurrences,
+            skipped,
+            before_images: Vec::new(),
+            operator_edited: Vec::new(),
+        },
     })
+}
+
+/// Hands the whole candidate set to the shared write pipeline. Nothing is
+/// written until the parse guard and the pre-images are settled.
+fn write_rewrite(
+    root: &Path,
+    rewrite: RewriteProposal,
+    artifacts: Option<&dyn ArtifactStore>,
+) -> Result<Rewrite, ToolError> {
+    let mut outcome = rewrite.outcome;
+    if !rewrite.files.is_empty() {
+        let (written, images) = crate::edit_file::write_touched(root, &rewrite.files, artifacts)?;
+        debug_assert_eq!(written.len(), outcome.per_file.len());
+        outcome.before_images = images;
+    }
+    Ok(outcome)
 }
 
 /// Shapes the model-facing summary: counts only, bounded.
@@ -265,10 +378,11 @@ fn render(outcome: Rewrite, budgets: &ToolBudgets) -> ToolOutput {
             .with_effects(effects);
     }
     let mut text = format!(
-        "rewrote {} occurrence(s) across {} file(s){}",
+        "rewrote {} occurrence(s) across {} file(s){}{}",
         outcome.occurrences,
         outcome.per_file.len(),
-        skipped_note(outcome.skipped)
+        skipped_note(outcome.skipped),
+        operator_edit_note(&outcome.operator_edited)
     );
     for (path, count) in &outcome.per_file {
         let _ = write!(text, "\n  {path}: {count}");

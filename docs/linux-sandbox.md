@@ -18,11 +18,14 @@ runs, with a `bwrap:`-prefixed line.
 
 `loom run` probes the sandbox **at setup**, before the task starts
 (`loom_core::tools::sandbox::preflight()`; embedders should call it
-themselves). The probe is exactly CI's smoke command:
+themselves). The probe runs `true` with the system mounts
+every command gets. To try the same by hand:
 
 ```sh
 bwrap --die-with-parent --new-session --unshare-pid --unshare-net \
-  --ro-bind-try /usr /usr --proc /proc --tmpfs /tmp -- true
+  --dev /dev --proc /proc --tmpfs /tmp --ro-bind-try /usr /usr \
+  --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 \
+  --ro-bind-try /bin /bin -- true
 ```
 
 If the probe fails, `loom run` exits with the raw `bwrap:` error plus

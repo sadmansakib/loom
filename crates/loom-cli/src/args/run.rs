@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
-use loom_core::ReasoningEffort;
 use loom_core::kernel::agent::DEFAULT_MAX_TURNS;
+use loom_core::{EscalationWorkspace, ReasoningEffort};
 
 /// Arguments for `loom run`.
 #[derive(Debug, Args)]
@@ -111,6 +111,31 @@ pub struct TuiArgs {
     /// Model that takes over when the 100-turn budget ends on a stall.
     #[arg(long, value_name = "MODEL")]
     pub stall_escalation_model: Option<String>,
+
+    /// Files the `--stall-escalation-model` retry starts from.
+    #[arg(long, value_enum, requires = "stall_escalation_model")]
+    pub stall_escalation_workspace: Option<RetryWorkspace>,
+}
+
+/// Values of `--stall-escalation-workspace`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RetryWorkspace {
+    /// Keep the files the stalled attempt left (the default).
+    Continue,
+    /// Reset to the clean commit the session started from; first task only.
+    SessionStart,
+    /// Undo the last turn that edited files.
+    BeforeLastEdit,
+}
+
+impl From<RetryWorkspace> for EscalationWorkspace {
+    fn from(choice: RetryWorkspace) -> Self {
+        match choice {
+            RetryWorkspace::Continue => Self::Continue,
+            RetryWorkspace::SessionStart => Self::SessionStart,
+            RetryWorkspace::BeforeLastEdit => Self::BeforeLastEdit,
+        }
+    }
 }
 
 /// Fixed scenes available to `loom tui --scene`.
@@ -198,6 +223,17 @@ pub struct RunFlags {
     /// Opt-in and never-worse: the original session and error survive.
     #[arg(long, value_name = "MODEL", env = "LOOM_STALL_ESCALATION_MODEL")]
     pub stall_escalation_model: Option<String>,
+    /// Files the `--stall-escalation-model` retry starts from. The two
+    /// restoring choices need a git work tree, save the stalled files as
+    /// a recovery point, and put them back if the retry fails; when a
+    /// restore is not safe the retry keeps the files as they are.
+    #[arg(
+        long,
+        value_enum,
+        requires = "stall_escalation_model",
+        env = "LOOM_STALL_ESCALATION_WORKSPACE"
+    )]
+    pub stall_escalation_workspace: Option<RetryWorkspace>,
 
     /// Background commands (item 13): register `run_background` and
     /// `command_status`, let long commands run detached instead of

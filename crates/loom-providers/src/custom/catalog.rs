@@ -1,6 +1,7 @@
 //! Catalog snapshots and tolerant parsing for custom OpenAI-compatible endpoints.
 
-use super::{DEFAULT_CONTEXT_TOKENS, ModelCapabilities, TimeoutConfig, body_excerpt, build_client};
+use super::{DEFAULT_CONTEXT_TOKENS, ModelCapabilities, TimeoutConfig, build_client};
+use crate::http::body_excerpt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
