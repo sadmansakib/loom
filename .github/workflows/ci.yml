@@ -84,7 +84,7 @@ jobs:
             --ro-bind-try /bin /bin -- true
 
       - name: test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
   # Review F-07: eight RustSec advisories shipped in Cargo.lock with
   # nothing in CI to notice the next one. The lockfile is committed, so

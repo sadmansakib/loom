@@ -47,6 +47,51 @@ pub(super) struct BubblewrapWritable<'a> {
     pub(super) temp: &'a Path,
 }
 
+/// Devices, `/proc`, a scratch `/tmp`, and the read-only system roots every
+/// sandbox starts from. `preflight` probes with the same list, so a host
+/// that passes it can run commands. Hosts with a merged `/usr` still need
+/// `/lib64` and friends: they hold the dynamic loader's path.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) const SYSTEM_MOUNTS: &[&str] = &[
+    "--dev",
+    "/dev",
+    "--proc",
+    "/proc",
+    "--tmpfs",
+    "/tmp",
+    "--ro-bind-try",
+    "/usr",
+    "/usr",
+    // Rustup toolchains and cargo/rustup shims are commonly
+    // installed under /usr/local (including SWE-bench images).
+    // Keep the installation visible but read-only; Cargo's
+    // configured home is mounted separately as writable.
+    "--ro-bind-try",
+    "/usr/local",
+    "/usr/local",
+    "--ro-bind-try",
+    "/lib",
+    "/lib",
+    "--ro-bind-try",
+    "/lib64",
+    "/lib64",
+    "--ro-bind-try",
+    "/bin",
+    "/bin",
+    "--ro-bind-try",
+    "/sbin",
+    "/sbin",
+    "--ro-bind-try",
+    "/etc",
+    "/etc",
+    "--ro-bind-try",
+    "/opt",
+    "/opt",
+    "--ro-bind-try",
+    "/nix",
+    "/nix",
+];
+
 /// Assembles the bwrap invocation: the wrapper's own options, then the
 /// COMMAND and its arguments.
 ///
@@ -92,50 +137,7 @@ pub(super) fn bubblewrap_argv(
     if !network {
         wrapped.push("--unshare-net".to_owned());
     }
-    wrapped.extend(
-        [
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--tmpfs",
-            "/tmp",
-            "--ro-bind-try",
-            "/usr",
-            "/usr",
-            // Rustup toolchains and cargo/rustup shims are commonly
-            // installed under /usr/local (including SWE-bench images).
-            // Keep the installation visible but read-only; Cargo's
-            // configured home is mounted separately as writable below.
-            "--ro-bind-try",
-            "/usr/local",
-            "/usr/local",
-            "--ro-bind-try",
-            "/lib",
-            "/lib",
-            "--ro-bind-try",
-            "/lib64",
-            "/lib64",
-            "--ro-bind-try",
-            "/bin",
-            "/bin",
-            "--ro-bind-try",
-            "/sbin",
-            "/sbin",
-            "--ro-bind-try",
-            "/etc",
-            "/etc",
-            "--ro-bind-try",
-            "/opt",
-            "/opt",
-            "--ro-bind-try",
-            "/nix",
-            "/nix",
-        ]
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect::<Vec<_>>(),
-    );
+    wrapped.extend(SYSTEM_MOUNTS.iter().map(|s| (*s).to_owned()));
     // The home directory stays readable; only the writable set is
     // bind-mounted read-write.
     if let Some(home) = home {
