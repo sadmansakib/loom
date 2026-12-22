@@ -31,8 +31,8 @@ tokio-util = { workspace = true }
 # The scout tool's call is async with a wall-clock deadline and a
 # parent-cancellation race (roadmap item 19): `time` for the timeout,
 # `macros` for `tokio::select!`, `futures` for the `BoxFuture` the
-# tool trait returns.
-tokio = { workspace = true, features = ["time", "macros"] }
+# tool trait returns. `rt` for loading the tokenizer on a blocking thread.
+tokio = { workspace = true, features = ["time", "macros", "rt"] }
 futures = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

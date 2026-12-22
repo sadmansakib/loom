@@ -35,6 +35,19 @@ use std::sync::Arc;
 /// in per-mille so the arithmetic stays integer-only.
 pub const ANTHROPIC_TOKEN_SCALE_PER_MILLE: u32 = 1_250;
 
+/// Loads the `o200k_base` vocabulary on a blocking thread.
+///
+/// Building it takes tens of milliseconds, and the first estimate would
+/// otherwise pay that on the thread polling the run — in the TUI, the one
+/// that paints and reads keys. A no-op round trip once loaded.
+pub(crate) async fn warm_up() {
+    // A failed load resurfaces on the first real estimate.
+    let _ = tokio::task::spawn_blocking(|| {
+        tiktoken_rs::o200k_base_singleton();
+    })
+    .await;
+}
+
 /// Estimates tokens with the `o200k_base` BPE (`tiktoken-rs` singleton).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct O200kEstimator;

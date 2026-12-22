@@ -97,6 +97,7 @@ impl Engine {
         // nudged before it failed, so an observer counts `LoopNudge`
         // emissions while forwarding everything untouched — below the
         // persistence wrapper, so stored streams stay byte-identical.
+        crate::estimate::warm_up().await;
         let input_text: String = input.into();
         let observer = StallObserver::new(sink);
         let outcome = match &self.events {
