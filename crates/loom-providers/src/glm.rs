@@ -45,16 +45,14 @@
 
 use std::sync::Arc;
 
-use loom_kernel::model::{
-    ModelCapabilities, ModelError, ModelErrorKind, ModelProvider, ModelRequest, ModelStream,
-};
+use loom_kernel::model::{ModelCapabilities, ModelProvider, ModelRequest, ModelStream};
 use serde_json::Value;
 
 use crate::deepseek::ReasoningEffort;
-use crate::http::{TimeoutConfig, body_excerpt, build_client};
+use crate::http::{TimeoutConfig, build_client};
 use crate::openai_wire::{WireOptions, build_request_body};
 use crate::secret::SecretString;
-use crate::wire_stream::{WireEndpoint, stream_endpoint};
+use crate::wire_stream::{Connection, WireEndpoint, stream_endpoint};
 
 /// Default Z.ai metered API base URL.
 ///
@@ -143,15 +141,6 @@ impl GlmProvider {
             client,
         })
     }
-
-    /// Classifies an HTTP status per the Z.ai error model
-    /// (OpenAI-style error objects; HTTP-status-led).
-    ///
-    /// Test-only alias for [`WireEndpoint::classify_status`].
-    #[cfg(test)]
-    fn classify_status(status: reqwest::StatusCode, body: &str) -> ModelError {
-        <Self as WireEndpoint>::classify_status(status, body)
-    }
 }
 
 /// Capability table from Z.ai's published model pages (fetched
@@ -233,23 +222,14 @@ fn thinking_fields(model: &str, effort: ReasoningEffort) -> (Value, Option<&'sta
 }
 
 impl WireEndpoint for GlmProvider {
-    fn name(&self) -> &str {
-        PROVIDER_NAME
-    }
-
-    fn client(&self) -> &reqwest::Client {
-        &self.client
-    }
-
-    fn endpoint_url(&self) -> String {
-        format!(
-            "{}/chat/completions",
-            self.config.base_url.trim_end_matches('/')
-        )
-    }
-
-    fn api_key(&self) -> &str {
-        self.config.api_key.expose()
+    fn connection(&self) -> Connection<'_> {
+        Connection {
+            name: PROVIDER_NAME,
+            client: &self.client,
+            base_url: &self.config.base_url,
+            api_key: self.config.api_key.expose(),
+            timeouts: self.config.timeouts,
+        }
     }
 
     fn request_body(&self, request: &ModelRequest) -> Value {
@@ -266,38 +246,6 @@ impl WireEndpoint for GlmProvider {
                 reasoning_field: None,
             },
         )
-    }
-
-    fn extra_headers(&self) -> Vec<(reqwest::header::HeaderName, String)> {
-        Vec::new()
-    }
-
-    fn timeouts(&self) -> TimeoutConfig {
-        self.config.timeouts
-    }
-
-    /// Z.ai documents no in-stream failure `finish_reason` values; none
-    /// are mapped (an unknown reason is treated as why the model
-    /// stopped, which is the safe reading).
-    fn in_stream_failure(_reason: &str) -> Option<ModelErrorKind> {
-        None
-    }
-
-    /// Classifies an HTTP status per the Z.ai error model. The mapping
-    /// mirrors the OpenAI-compatible convention Z.ai documents error
-    /// bodies for; statuses are wiremock-verified, not live-verified.
-    fn classify_status(status: reqwest::StatusCode, body: &str) -> ModelError {
-        let kind = match status.as_u16() {
-            400 | 404 | 422 => ModelErrorKind::InvalidRequest,
-            401 | 403 => ModelErrorKind::Auth,
-            402 | 429 => ModelErrorKind::RateLimited,
-            408 => ModelErrorKind::Transport,
-            503 => ModelErrorKind::Overloaded,
-            _ if status.is_client_error() => ModelErrorKind::InvalidRequest,
-            _ => ModelErrorKind::Server,
-        };
-        ModelError::new(kind, format!("HTTP {status}: {}", body_excerpt(body)))
-            .with_http_status(status.as_u16())
     }
 }
 
@@ -322,6 +270,7 @@ impl ModelProvider for GlmProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use loom_kernel::model::ModelErrorKind;
 
     #[test]
     fn capability_table_current_models() {

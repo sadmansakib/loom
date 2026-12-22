@@ -140,6 +140,25 @@ pub struct ModelRequest {
     pub session_id: Option<String>,
 }
 
+impl ModelRequest {
+    /// A request with no tools and every optional knob unset; add the
+    /// rest with struct-update syntax.
+    #[must_use]
+    pub fn new(model: impl Into<String>, messages: Vec<Message>) -> Self {
+        Self {
+            model: model.into(),
+            messages,
+            tools: Vec::new(),
+            max_tokens: None,
+            temperature: None,
+            stable_prefix_messages: None,
+            context_editing: None,
+            reasoning_effort: None,
+            session_id: None,
+        }
+    }
+}
+
 /// Provider-agnostic intent for server-side clearing of stale tool
 /// results (roadmap item 12).
 ///

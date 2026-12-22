@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! OPENROUTER_API_KEY=sk-or-… cargo test -p loom-providers \
-//!     --test openrouter_live -- --ignored --nocapture
+//!     --test live openrouter -- --ignored --nocapture
 //! ```
 //!
 //! The streaming tests deliberately select a **free** tool-capable model
@@ -18,30 +18,17 @@
 //! the catalog advertises no suitable model. Never commit keys or
 //! secret-bearing output.
 
-// Live diagnostics: these tests are run with `--nocapture` precisely so
-// their observations are printed for manual verification.
-// Integration tests sit outside Clippy.toml's allow-*-in-tests reach
-// (rust-clippy#13981); unwrap/expect/panic are correct test behavior.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![allow(clippy::print_stdout)]
-
-use futures::StreamExt;
-use loom_kernel::model::{
-    Message, ModelError, ModelErrorKind, ModelEvent, ModelProvider, ModelRequest, ModelResponse,
-};
-use loom_kernel::tool::ToolSpec;
+use crate::common::{collect, list_files_tool, plain_request};
+use loom_kernel::model::{ModelError, ModelErrorKind, ModelEvent, ModelProvider, ModelResponse};
 use loom_providers::{
     OPENROUTER_DEFAULT_BASE_URL, OpenRouterCatalog, OpenRouterConfig, OpenRouterProvider,
     TimeoutConfig, fetch_catalog,
 };
-use serde_json::json;
-
-mod live_key;
 
 /// Live key from the loom account store or `OPENROUTER_API_KEY`; fail
 /// loudly when absent.
 fn api_key() -> String {
-    live_key::live_key("openrouter", "OPENROUTER_API_KEY")
+    crate::live_key::live_key("openrouter", "OPENROUTER_API_KEY")
 }
 
 /// The live catalog, fetched with production defaults.
@@ -79,17 +66,6 @@ fn provider(catalog: OpenRouterCatalog) -> OpenRouterProvider {
     OpenRouterProvider::new(OpenRouterConfig::new(api_key()), catalog).unwrap()
 }
 
-async fn collect(
-    stream: impl futures::Stream<Item = Result<ModelEvent, ModelError>>,
-) -> Vec<Result<ModelEvent, ModelError>> {
-    let mut out = Vec::new();
-    let mut stream = Box::pin(stream);
-    while let Some(item) = stream.next().await {
-        out.push(item);
-    }
-    out
-}
-
 /// The `Completed` event of a free-model request, or `None` to skip.
 ///
 /// Free upstreams churn: rate limits, overload, and exhausted quota are
@@ -125,34 +101,6 @@ fn free_completed(events: Vec<Result<ModelEvent, ModelError>>) -> Option<ModelRe
     println!("usage:        {:?}", completed.usage);
     println!("cost_usd:     {:?}", completed.usage.cost_usd);
     Some(completed)
-}
-
-fn plain_request(model: &str, prompt: &str) -> ModelRequest {
-    ModelRequest {
-        model: model.into(),
-        messages: vec![Message::User {
-            text: prompt.into(),
-        }],
-        tools: vec![],
-        max_tokens: Some(512),
-        temperature: None,
-        stable_prefix_messages: None,
-        context_editing: None,
-        reasoning_effort: None,
-        session_id: None,
-    }
-}
-
-fn list_files_tool() -> ToolSpec {
-    ToolSpec {
-        name: "list_files".into(),
-        description: "List file names in the current directory.".into(),
-        parameters: json!({
-            "type": "object",
-            "properties": {},
-            "additionalProperties": false
-        }),
-    }
 }
 
 #[tokio::test]

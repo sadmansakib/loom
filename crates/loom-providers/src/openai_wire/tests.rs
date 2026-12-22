@@ -41,17 +41,7 @@ fn deepseek_policy(prefix: &str) -> FinalizePolicy<'_> {
 }
 
 fn request() -> ModelRequest {
-    ModelRequest {
-        model: "deepseek-flash".into(),
-        messages: vec![Message::User { text: "hi".into() }],
-        tools: vec![],
-        max_tokens: None,
-        temperature: None,
-        stable_prefix_messages: None,
-        context_editing: None,
-        reasoning_effort: None,
-        session_id: None,
-    }
+    ModelRequest::new("deepseek-flash", vec![Message::User { text: "hi".into() }])
 }
 
 fn wire_options() -> WireOptions {

@@ -9,15 +9,9 @@ fn git_status_script() -> Vec<Result<ModelEvent, ModelError>> {
         name: "git_status".to_owned(),
         arguments: ToolArguments::try_from(serde_json::json!({})).expect("arguments"),
     };
-    vec![Ok(ModelEvent::Completed(ModelResponse {
-        message: AssistantMessage {
-            content: String::new(),
-            reasoning: None,
-            tool_calls: vec![call],
-            stop_reason: StopReason::ToolCalls,
-        },
-        usage: Usage::default(),
-    }))]
+    vec![Ok(ModelEvent::Completed(ModelResponse::from(
+        AssistantMessage::calling("", vec![call]),
+    )))]
 }
 
 fn git_fixture(base: &std::path::Path) -> std::path::PathBuf {
@@ -76,15 +70,9 @@ fn read_file_script(path: &str) -> Vec<Result<ModelEvent, ModelError>> {
         name: "read_file".to_owned(),
         arguments: ToolArguments::try_from(serde_json::json!({ "path": path })).expect("arguments"),
     };
-    vec![Ok(ModelEvent::Completed(ModelResponse {
-        message: AssistantMessage {
-            content: String::new(),
-            reasoning: None,
-            tool_calls: vec![call],
-            stop_reason: StopReason::ToolCalls,
-        },
-        usage: Usage::default(),
-    }))]
+    vec![Ok(ModelEvent::Completed(ModelResponse::from(
+        AssistantMessage::calling("", vec![call]),
+    )))]
 }
 
 // EventKind is #[non_exhaustive]; this probe only wants read_file completions
@@ -110,9 +98,8 @@ async fn engine_honors_custom_read_budget() {
     let workspace = base.path().join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace dir");
     std::fs::write(workspace.join("big.txt"), "x".repeat(10_000)).expect("file");
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = workspace;
-    config.db_path = base.path().join("loom.db");
     config.max_turns = 2;
     config.budgets = loom_tools::ToolBudgets {
         read_file_head_bytes: 64,
@@ -131,9 +118,8 @@ async fn engine_honors_custom_read_budget() {
 #[tokio::test]
 async fn git_tools_are_opt_in_and_report_status() {
     let base = tempfile::tempdir().expect("tempdir");
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = git_fixture(base.path());
-    config.db_path = base.path().join("loom.db");
     config.max_turns = 2;
     config.git = true;
     let provider = Box::new(FakeProvider::scripted(vec![
@@ -153,9 +139,8 @@ async fn git_tools_are_opt_in_and_report_status() {
 async fn git_tools_stay_out_of_the_default_and_bare_registries() {
     // Default: the call fails as an unknown tool.
     let base = tempfile::tempdir().expect("tempdir");
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = git_fixture(base.path());
-    config.db_path = base.path().join("loom.db");
     config.max_turns = 2;
     let provider = Box::new(FakeProvider::scripted(vec![
         git_status_script(),
@@ -170,9 +155,8 @@ async fn git_tools_stay_out_of_the_default_and_bare_registries() {
     // Bare arm: even an explicit opt-in is ignored — the arm
     // measures the plain loop.
     let base = tempfile::tempdir().expect("tempdir");
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = git_fixture(base.path());
-    config.db_path = base.path().join("loom.db");
     config.max_turns = 2;
     config.git = true;
     let provider = Box::new(FakeProvider::scripted(vec![

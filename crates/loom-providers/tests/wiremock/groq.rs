@@ -4,7 +4,7 @@
 //! Groq rides the same `OpenAI`-compatible wire as `DeepSeek`, GLM, and NVIDIA
 //! (`openai_wire` + `wire_stream`), so the shared transport surface — SSE
 //! decoding, EOF tolerance, error-body excerpts, cancellation — is covered
-//! by `deepseek_wiremock.rs`. This file pins the behaviours that are
+//! by `deepseek.rs`. This file pins the behaviours that are
 //! Groq-specific (console.groq.com docs and live probes, 2026-10-18):
 //!
 //! * the plain `reasoning` dialect, on both the request body and the
@@ -21,13 +21,10 @@
 //! * capability resolution from the adapter's own table, which is the
 //!   only authority here (Groq publishes no capability document).
 
-// Integration tests sit outside Clippy.toml's allow-*-in-tests reach
-// (rust-clippy#13981); unwrap/expect/panic are correct test behavior.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use futures::StreamExt;
-use loom_kernel::model::{
-    Message, ModelError, ModelErrorKind, ModelEvent, ModelProvider, ModelRequest, StopReason,
+use crate::common::{
+    collect, data_event, done_event, expect_completed, expect_error, mount_sse, request, sse,
 };
+use loom_kernel::model::{ModelError, ModelErrorKind, ModelEvent, ModelProvider, StopReason};
 use loom_providers::{GroqConfig, GroqProvider, ReasoningEffort, TimeoutConfig};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
@@ -58,56 +55,13 @@ fn provider_with_effort(base_url: &str, effort: ReasoningEffort) -> GroqProvider
     .unwrap()
 }
 
-/// A minimal user request for a given model.
-fn request_for(model: &str) -> ModelRequest {
-    ModelRequest {
-        model: model.into(),
-        messages: vec![Message::User { text: "hi".into() }],
-        tools: vec![],
-        max_tokens: None,
-        temperature: None,
-        stable_prefix_messages: None,
-        context_editing: None,
-        reasoning_effort: None,
-        session_id: None,
-    }
-}
-
-fn data_event(payload: &Value) -> String {
-    payload.to_string()
-}
-
-fn sse(events: &[String]) -> String {
-    let mut body = String::new();
-    for event in events {
-        body.push_str("data: ");
-        body.push_str(event);
-        body.push_str("\n\n");
-    }
-    body
-}
-
-fn done() -> String {
-    "[DONE]".into()
-}
-
 /// A stream that ends immediately, for tests that only inspect the
 /// request the adapter sent.
 fn empty_stream() -> String {
     sse(&[
         data_event(&json!({"choices":[{"delta":{},"finish_reason":"stop"}]})),
-        done(),
+        done_event(),
     ])
-}
-
-async fn mount_sse(server: &MockServer, body: String) {
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_raw(body.into_bytes(), "text/event-stream"),
-        )
-        .mount(server)
-        .await;
 }
 
 async fn mount_status(server: &MockServer, status: u16, body: Value) {
@@ -116,30 +70,6 @@ async fn mount_status(server: &MockServer, status: u16, body: Value) {
         .respond_with(ResponseTemplate::new(status).set_body_json(body))
         .mount(server)
         .await;
-}
-
-/// Drains a provider stream and returns every event it produced.
-async fn drain(
-    provider: &GroqProvider,
-    request: &ModelRequest,
-) -> Vec<Result<ModelEvent, ModelError>> {
-    provider.stream(request).collect().await
-}
-
-fn expect_completed(
-    events: &[Result<ModelEvent, ModelError>],
-) -> loom_kernel::model::ModelResponse {
-    match events.last() {
-        Some(Ok(ModelEvent::Completed(response))) => response.clone(),
-        other => panic!("expected a completed response, got {other:?}"),
-    }
-}
-
-fn expect_error(events: &[Result<ModelEvent, ModelError>]) -> ModelError {
-    match events.last() {
-        Some(Err(error)) => error.clone(),
-        other => panic!("expected an error, got {other:?}"),
-    }
 }
 
 fn joined_reasoning(events: &[Result<ModelEvent, ModelError>]) -> String {
@@ -156,7 +86,7 @@ fn joined_reasoning(events: &[Result<ModelEvent, ModelError>]) -> String {
 async fn groq_body_sends_top_level_effort_and_bearer_auth() {
     let server = MockServer::start().await;
     mount_sse(&server, empty_stream()).await;
-    drain(&provider_at(&server.uri()), &request_for(MODEL)).await;
+    collect(provider_at(&server.uri()).stream(&request(MODEL))).await;
 
     let requests = server.received_requests().await.expect("captured request");
     assert_eq!(requests.len(), 1);
@@ -199,11 +129,7 @@ async fn groq_clamps_effort_onto_the_enum_gpt_oss_accepts() {
     ] {
         let server = MockServer::start().await;
         mount_sse(&server, empty_stream()).await;
-        drain(
-            &provider_with_effort(&server.uri(), effort),
-            &request_for(MODEL),
-        )
-        .await;
+        collect(provider_with_effort(&server.uri(), effort).stream(&request(MODEL))).await;
 
         let requests = server.received_requests().await.expect("captured request");
         let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
@@ -224,12 +150,12 @@ async fn groq_streams_reasoning_from_the_plain_delta_field() {
                 "choices": [{"delta": {}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 40, "completion_tokens": 9}
             })),
-            done(),
+            done_event(),
         ]),
     )
     .await;
 
-    let events = drain(&provider_at(&server.uri()), &request_for(MODEL)).await;
+    let events = collect(provider_at(&server.uri()).stream(&request(MODEL))).await;
     assert_eq!(joined_reasoning(&events), "weighing the tradeoff");
     let response = expect_completed(&events);
     let trace = response
@@ -263,12 +189,12 @@ async fn groq_prefers_the_plain_field_and_tolerates_the_shared_one() {
                 "choices": [{"delta": {}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 3, "completion_tokens": 1}
             })),
-            done(),
+            done_event(),
         ]),
     )
     .await;
 
-    let events = drain(&provider_at(&server.uri()), &request_for(MODEL)).await;
+    let events = collect(provider_at(&server.uri()).stream(&request(MODEL))).await;
     let response = expect_completed(&events);
     let trace = response
         .message
@@ -299,12 +225,12 @@ async fn groq_tool_call_turn_keeps_the_provider_id() {
                 "choices": [{"delta": {}, "finish_reason": "tool_calls"}],
                 "usage": {"prompt_tokens": 60, "completion_tokens": 20}
             })),
-            done(),
+            done_event(),
         ]),
     )
     .await;
 
-    let events = drain(&provider_at(&server.uri()), &request_for(MODEL)).await;
+    let events = collect(provider_at(&server.uri()).stream(&request(MODEL))).await;
     let response = expect_completed(&events);
     assert_eq!(response.message.stop_reason, StopReason::ToolCalls);
     assert_eq!(response.message.tool_calls.len(), 1);
@@ -331,16 +257,12 @@ async fn groq_synthesizes_ids_for_idless_tool_fragments() {
                 "choices": [{"delta": {}, "finish_reason": "tool_calls"}],
                 "usage": {"prompt_tokens": 12, "completion_tokens": 8}
             })),
-            done(),
+            done_event(),
         ]),
     )
     .await;
 
-    let events = drain(
-        &provider_at(&server.uri()),
-        &request_for("qwen/qwen3.8-27b"),
-    )
-    .await;
+    let events = collect(provider_at(&server.uri()).stream(&request("qwen/qwen3.8-27b"))).await;
     let response = expect_completed(&events);
     let call = &response.message.tool_calls[0];
     assert!(
@@ -361,12 +283,12 @@ async fn groq_envelope_error_is_the_mid_stream_failure_channel() {
                 "message": "The model is overloaded",
                 "type": "server_error"
             }}})),
-            done(),
+            done_event(),
         ]),
     )
     .await;
 
-    let events = drain(&provider_at(&server.uri()), &request_for(MODEL)).await;
+    let events = collect(provider_at(&server.uri()).stream(&request(MODEL))).await;
     let error = expect_error(&events);
     assert_eq!(error.kind, ModelErrorKind::Server);
     assert!(
@@ -387,12 +309,12 @@ async fn groq_flex_capacity_status_is_a_retryable_overload() {
         json!({"error": {"message": "flex at capacity"}}),
     )
     .await;
-    let events = drain(&provider_at(&server.uri()), &request_for(MODEL)).await;
+    let events = collect(provider_at(&server.uri()).stream(&request(MODEL))).await;
     assert_eq!(expect_error(&events).kind, ModelErrorKind::Overloaded);
 
     let server = MockServer::start().await;
     mount_status(&server, 499, json!({"error": {"message": "cancelled"}})).await;
-    let events = drain(&provider_at(&server.uri()), &request_for(MODEL)).await;
+    let events = collect(provider_at(&server.uri()).stream(&request(MODEL))).await;
     assert_eq!(expect_error(&events).kind, ModelErrorKind::Cancelled);
 }
 
@@ -412,7 +334,7 @@ async fn groq_status_table_maps_the_documented_codes() {
             json!({"error": {"message": "boom", "type": "x"}}),
         )
         .await;
-        let events = drain(&provider_at(&server.uri()), &request_for(MODEL)).await;
+        let events = collect(provider_at(&server.uri()).stream(&request(MODEL))).await;
         assert_eq!(expect_error(&events).kind, kind, "HTTP {status}");
     }
 }

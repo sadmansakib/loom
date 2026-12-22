@@ -36,17 +36,10 @@ fn provider_at(base_url: &str, idle: Duration) -> NvidiaProvider {
 fn request() -> ModelRequest {
     // Heavy tasks (B7) send large contexts; a small one reproduces the
     // transport behavior identically — the stall is body-level.
-    ModelRequest {
-        model: "z-ai/glm-5.3".into(),
-        messages: vec![loom_kernel::model::Message::User { text: "hi".into() }],
-        tools: vec![],
-        max_tokens: None,
-        temperature: None,
-        stable_prefix_messages: None,
-        context_editing: None,
-        reasoning_effort: None,
-        session_id: None,
-    }
+    ModelRequest::new(
+        "z-ai/glm-5.3",
+        vec![loom_kernel::model::Message::User { text: "hi".into() }],
+    )
 }
 
 /// Serve one SSE event, then hold the connection open in silence
@@ -126,17 +119,10 @@ async fn ping_only_anthropic_stream_trips_the_content_stall_window() {
             }),
     )
     .unwrap();
-    let request = ModelRequest {
-        model: "claude-sonnet-5-5".into(),
-        messages: vec![loom_kernel::model::Message::User { text: "hi".into() }],
-        tools: vec![],
-        max_tokens: None,
-        temperature: None,
-        stable_prefix_messages: None,
-        context_editing: None,
-        reasoning_effort: None,
-        session_id: None,
-    };
+    let request = ModelRequest::new(
+        "claude-sonnet-5-5",
+        vec![loom_kernel::model::Message::User { text: "hi".into() }],
+    );
     let mut stream = provider.stream(&request);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {

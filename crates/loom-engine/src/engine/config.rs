@@ -254,48 +254,67 @@ pub struct EngineConfig {
     pub evidence_tests: bool,
 }
 
+impl EngineConfig {
+    /// The minimal configuration: one turn, not persisted, default
+    /// budgets, and every optional capability off. Callers opt in with
+    /// struct-update syntax, so a new capability stays off until a
+    /// frontend asks for it.
+    #[must_use]
+    pub fn new(
+        provider: impl Into<String>,
+        model: impl Into<String>,
+        workspace: PathBuf,
+        db_path: PathBuf,
+    ) -> Self {
+        Self {
+            provider: provider.into(),
+            model: model.into(),
+            base_url: None,
+            models_url: None,
+            headers: Vec::new(),
+            reasoning_effort: ReasoningEffort::default(),
+            account: None,
+            workspace,
+            system_prompt: None,
+            max_turns: 1,
+            turn_budget: TurnBudget::default(),
+            task_budget: TaskBudget::default(),
+            context_editing: None,
+            db_path,
+            persist: false,
+            read_only: false,
+            catalog: None,
+            scout: None,
+            routing: None,
+            stall_escalation_model: None,
+            background_commands: false,
+            symbols: false,
+            git: false,
+            skills: false,
+            native_skills_dir: None,
+            lessons: false,
+            mcp: false,
+            lsp: false,
+            budgets: ToolBudgets::default(),
+            prune: None,
+            autofix: false,
+            evidence_first: false,
+            evidence_tests: false,
+        }
+    }
+}
+
 /// A minimal [`EngineConfig`] for tests that need one without a real
 /// workspace or database.
 #[cfg(test)]
 pub(crate) fn test_config() -> EngineConfig {
     let base = std::env::temp_dir().join("loom-engine-test-config");
-    EngineConfig {
-        provider: "deepseek".to_owned(),
-        model: "deepseek-flash".to_owned(),
-        base_url: None,
-        models_url: None,
-        headers: Vec::new(),
-        reasoning_effort: ReasoningEffort::default(),
-        account: None,
-        workspace: base.join("workspace"),
-        system_prompt: None,
-        max_turns: 1,
-        turn_budget: TurnBudget::default(),
-        task_budget: TaskBudget::default(),
-        context_editing: None,
-        db_path: base.join("loom.db"),
-        persist: false,
-        read_only: false,
-        catalog: None,
-        scout: None,
-        routing: None,
-        stall_escalation_model: None,
-        background_commands: false,
-        symbols: false,
-        git: false,
-        skills: false,
-        native_skills_dir: None,
-        lessons: false,
-        mcp: false,
-        lsp: false,
-        budgets: ToolBudgets::default(),
-        prune: None,
-        // Tests construct the default registry; autofix stays opt-in.
-        autofix: false,
-        // The frozen baseline never carries evidence-first.
-        evidence_first: false,
-        evidence_tests: false,
-    }
+    EngineConfig::new(
+        "deepseek",
+        "deepseek-flash",
+        base.join("workspace"),
+        base.join("loom.db"),
+    )
 }
 
 #[cfg(test)]

@@ -6,19 +6,13 @@ use super::*;
 async fn fast_path_solves_a_rename_with_zero_model_requests() {
     let base = tempfile::tempdir().expect("tempdir");
     let workspace = rename_fixture(base.path());
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = workspace.clone();
-    config.db_path = base.path().join("loom.db");
     // A scripted provider proves the negative: the queue is never
     // drained, and the summary reports zero requests.
     let engine = Engine::open_with(
         config,
-        EngineOverrides {
-            provider: Some(Box::new(FakeProvider::scripted(vec![
-                FakeProvider::end_turn_script("should never be asked"),
-            ]))),
-            ..EngineOverrides::default()
-        },
+        replay(vec![FakeProvider::end_turn_script("should never be asked")]),
     )
     .expect("engine");
 
@@ -77,17 +71,11 @@ fn dependency_fixture(base: &std::path::Path) -> std::path::PathBuf {
 async fn fast_path_solves_a_dependency_update_with_zero_model_requests() {
     let base = tempfile::tempdir().expect("tempdir");
     let workspace = dependency_fixture(base.path());
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = workspace.clone();
-    config.db_path = base.path().join("loom.db");
     let engine = Engine::open_with(
         config,
-        EngineOverrides {
-            provider: Some(Box::new(FakeProvider::scripted(vec![
-                FakeProvider::end_turn_script("should never be asked"),
-            ]))),
-            ..EngineOverrides::default()
-        },
+        replay(vec![FakeProvider::end_turn_script("should never be asked")]),
     )
     .expect("engine");
 
@@ -120,19 +108,10 @@ async fn fast_path_solves_a_dependency_update_with_zero_model_requests() {
 async fn unmatched_instructions_fall_through_to_the_agent_loop() {
     let base = tempfile::tempdir().expect("tempdir");
     let workspace = rename_fixture(base.path());
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = workspace.clone();
-    config.db_path = base.path().join("loom.db");
-    let engine = Engine::open_with(
-        config,
-        EngineOverrides {
-            provider: Some(Box::new(FakeProvider::scripted(vec![
-                FakeProvider::end_turn_script("done"),
-            ]))),
-            ..EngineOverrides::default()
-        },
-    )
-    .expect("engine");
+    let engine = Engine::open_with(config, replay(vec![FakeProvider::end_turn_script("done")]))
+        .expect("engine");
 
     let (sink, mut receiver) = loom_kernel::event::ChannelEventSink::new();
     let mut session = engine.new_session();
@@ -171,22 +150,13 @@ async fn unmatched_instructions_fall_through_to_the_agent_loop() {
 async fn a_solver_decline_names_the_intent() {
     let base = tempfile::tempdir().expect("tempdir");
     let workspace = rename_fixture(base.path());
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = workspace.clone();
-    config.db_path = base.path().join("loom.db");
     // The analyzer matches a rename intent, but the target symbol
     // does not exist: the solver declines, and the decline carries
     // the intent kind rather than a bare no-match.
-    let engine = Engine::open_with(
-        config,
-        EngineOverrides {
-            provider: Some(Box::new(FakeProvider::scripted(vec![
-                FakeProvider::end_turn_script("done"),
-            ]))),
-            ..EngineOverrides::default()
-        },
-    )
-    .expect("engine");
+    let engine = Engine::open_with(config, replay(vec![FakeProvider::end_turn_script("done")]))
+        .expect("engine");
 
     let (sink, mut receiver) = loom_kernel::event::ChannelEventSink::new();
     let mut session = engine.new_session();
@@ -214,17 +184,13 @@ async fn a_solver_decline_names_the_intent() {
 async fn fast_paths_can_be_disabled_by_override() {
     let base = tempfile::tempdir().expect("tempdir");
     let workspace = rename_fixture(base.path());
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = workspace.clone();
-    config.db_path = base.path().join("loom.db");
     let engine = Engine::open_with(
         config,
         EngineOverrides {
-            provider: Some(Box::new(FakeProvider::scripted(vec![
-                FakeProvider::end_turn_script("done"),
-            ]))),
             fast_paths: Some(false),
-            ..EngineOverrides::default()
+            ..replay(vec![FakeProvider::end_turn_script("done")])
         },
     )
     .expect("engine");

@@ -285,7 +285,7 @@ fn lesson_statement(tool: &str, failure: &str) -> String {
 mod tests {
     use super::*;
     use crate::id::SessionId;
-    use crate::model::StopReason;
+
     use crate::transcript::{AssistantMessage, ToolArguments, ToolCall, ToolCallId, ToolResult};
 
     fn call(id: &str, name: &str) -> ToolCall {
@@ -310,12 +310,10 @@ mod tests {
         let mut transcript = Vec::new();
         for (index, (tool, status)) in tools.iter().enumerate() {
             let id = format!("c{index}");
-            transcript.push(Item::Assistant(AssistantMessage {
-                content: String::new(),
-                reasoning: None,
-                tool_calls: vec![call(&id, tool)],
-                stop_reason: StopReason::ToolCalls,
-            }));
+            transcript.push(Item::Assistant(AssistantMessage::calling(
+                "",
+                vec![call(&id, tool)],
+            )));
             transcript.push(Item::ToolResult(result(&id, *status)));
         }
         Session {

@@ -100,21 +100,11 @@ fn session_with(items: Vec<Item>) -> Session {
 }
 
 fn assistant_text(content: &str) -> Item {
-    Item::Assistant(AssistantMessage {
-        content: content.to_owned(),
-        reasoning: None,
-        tool_calls: Vec::new(),
-        stop_reason: StopReason::EndTurn,
-    })
+    Item::Assistant(AssistantMessage::text(content))
 }
 
 fn assistant_calls(content: &str, calls: Vec<ToolCall>) -> Item {
-    Item::Assistant(AssistantMessage {
-        content: content.to_owned(),
-        reasoning: None,
-        tool_calls: calls,
-        stop_reason: StopReason::ToolCalls,
-    })
+    Item::Assistant(AssistantMessage::calling(content, calls))
 }
 
 fn read_call(id: &str, path: &str) -> ToolCall {

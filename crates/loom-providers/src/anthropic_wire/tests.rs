@@ -8,17 +8,7 @@ use loom_kernel::transcript::{
 use serde_json::json;
 
 fn request(messages: Vec<Message>) -> ModelRequest {
-    ModelRequest {
-        model: "claude-sonnet-4-5".into(),
-        messages,
-        tools: vec![],
-        max_tokens: None,
-        temperature: None,
-        stable_prefix_messages: None,
-        context_editing: None,
-        reasoning_effort: None,
-        session_id: None,
-    }
+    ModelRequest::new("claude-sonnet-4-5", messages)
 }
 
 fn assistant_call(id: &str) -> ToolCall {
@@ -139,12 +129,10 @@ fn assistant_turns_translate_to_blocks_and_drop_reasoning() {
 #[test]
 fn failed_tool_results_are_flagged() {
     let body = build_request_body(&request(vec![
-        Message::Assistant(AssistantMessage {
-            content: String::new(),
-            reasoning: None,
-            tool_calls: vec![assistant_call("toolu_1")],
-            stop_reason: StopReason::ToolCalls,
-        }),
+        Message::Assistant(AssistantMessage::calling(
+            "",
+            vec![assistant_call("toolu_1")],
+        )),
         Message::ToolResult(ToolResult::new(
             ToolCallId::try_from("toolu_1".to_owned()).unwrap(),
             ToolStatus::Error(loom_kernel::transcript::ToolFailure::Execution),
@@ -176,12 +164,7 @@ fn cache_control_lands_on_the_stable_prefix_boundary() {
         Message::User {
             text: "task".into(),
         },
-        Message::Assistant(AssistantMessage {
-            content: "working".into(),
-            reasoning: None,
-            tool_calls: vec![],
-            stop_reason: StopReason::EndTurn,
-        }),
+        Message::Assistant(AssistantMessage::text("working")),
     ]);
     req.stable_prefix_messages = Some(2);
     let body = build_request_body(&req);

@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! GROQ_API_KEY=gsk_… cargo test -p loom-providers \
-//!     --test groq_live -- --ignored --nocapture
+//!     --test live groq -- --ignored --nocapture
 //! ```
 //!
 //! Groq's free plan is unbilled but hard-capped at 8,000 tokens/min and
@@ -17,27 +17,16 @@
 //! usually means the plan changed, not that the adapter regressed. Never
 //! commit keys or secret-bearing output.
 
-// Live diagnostics: these tests are run with `--nocapture` precisely so
-// their observations are printed for manual verification.
-// Integration tests sit outside Clippy.toml's allow-*-in-tests reach
-// (rust-clippy#13981); unwrap/expect/panic are correct test behavior.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![allow(clippy::print_stdout)]
-
-use futures::StreamExt;
-use loom_kernel::model::{
-    Message, ModelError, ModelEvent, ModelProvider, ModelRequest, ModelResponse,
-};
+use crate::common::{collect, list_files_tool, plain_request};
+use loom_kernel::model::{Message, ModelError, ModelEvent, ModelProvider, ModelResponse};
 use loom_kernel::tool::ToolSpec;
 use loom_providers::{GroqConfig, GroqProvider, TimeoutConfig};
 use serde_json::json;
 
-mod live_key;
-
 /// Live key from the loom account store or `GROQ_API_KEY`; fail loudly
 /// when absent.
 fn api_key() -> String {
-    live_key::live_key("groq", "GROQ_API_KEY")
+    crate::live_key::live_key("groq", "GROQ_API_KEY")
 }
 
 /// The model exercised when the caller does not pick one. `qwen/qwen3.8-27b`
@@ -53,17 +42,6 @@ fn default_model() -> String {
 fn provider() -> GroqProvider {
     GroqProvider::new(GroqConfig::new(api_key()).with_timeouts(TimeoutConfig::default()))
         .expect("provider construction")
-}
-
-async fn collect(
-    stream: impl futures::Stream<Item = Result<ModelEvent, ModelError>>,
-) -> Vec<Result<ModelEvent, ModelError>> {
-    let mut out = Vec::new();
-    let mut stream = Box::pin(stream);
-    while let Some(item) = stream.next().await {
-        out.push(item);
-    }
-    out
 }
 
 /// The single authoritative `Completed` event of a successful request.
@@ -96,34 +74,6 @@ fn expect_completed(events: Vec<Result<ModelEvent, ModelError>>) -> ModelRespons
     println!("usage:        {:?}", completed.usage);
     println!("cost_usd:     {:?}", completed.usage.cost_usd);
     completed
-}
-
-fn plain_request(model: &str, prompt: &str) -> ModelRequest {
-    ModelRequest {
-        model: model.into(),
-        messages: vec![Message::User {
-            text: prompt.into(),
-        }],
-        tools: vec![],
-        max_tokens: Some(512),
-        temperature: None,
-        stable_prefix_messages: None,
-        context_editing: None,
-        reasoning_effort: None,
-        session_id: None,
-    }
-}
-
-fn list_files_tool() -> ToolSpec {
-    ToolSpec {
-        name: "list_files".into(),
-        description: "List file names in the current directory.".into(),
-        parameters: json!({
-            "type": "object",
-            "properties": {},
-            "additionalProperties": false
-        }),
-    }
 }
 
 fn read_file_tool() -> ToolSpec {

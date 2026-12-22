@@ -17,15 +17,9 @@ fn skill_load_script() -> Vec<Result<ModelEvent, ModelError>> {
         }))
         .expect("arguments"),
     };
-    vec![Ok(ModelEvent::Completed(ModelResponse {
-        message: AssistantMessage {
-            content: String::new(),
-            reasoning: None,
-            tool_calls: vec![call],
-            stop_reason: StopReason::ToolCalls,
-        },
-        usage: Usage::default(),
-    }))]
+    vec![Ok(ModelEvent::Completed(ModelResponse::from(
+        AssistantMessage::calling("", vec![call]),
+    )))]
 }
 
 fn skills_fixture(base: &std::path::Path) -> std::path::PathBuf {
@@ -74,9 +68,8 @@ fn skill_content(kinds: &[EventKind]) -> Option<&str> {
 #[tokio::test]
 async fn skill_tool_is_opt_in_and_serves_bodies() {
     let base = tempfile::tempdir().expect("tempdir");
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = skills_fixture(base.path());
-    config.db_path = base.path().join("loom.db");
     config.max_turns = 2;
     config.skills = true;
     let provider = Box::new(FakeProvider::scripted(vec![
@@ -93,9 +86,8 @@ async fn skill_tool_is_opt_in_and_serves_bodies() {
 async fn skill_tool_stays_out_of_the_default_and_bare_registries() {
     // Default: the call fails as an unknown tool.
     let base = tempfile::tempdir().expect("tempdir");
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = skills_fixture(base.path());
-    config.db_path = base.path().join("loom.db");
     config.max_turns = 2;
     let provider = Box::new(FakeProvider::scripted(vec![
         skill_load_script(),
@@ -110,9 +102,8 @@ async fn skill_tool_stays_out_of_the_default_and_bare_registries() {
     // Bare arm: even an explicit opt-in is ignored — the arm
     // measures the plain loop.
     let base = tempfile::tempdir().expect("tempdir");
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = skills_fixture(base.path());
-    config.db_path = base.path().join("loom.db");
     config.max_turns = 2;
     config.skills = true;
     let provider = Box::new(FakeProvider::scripted(vec![

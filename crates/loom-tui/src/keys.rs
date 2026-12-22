@@ -444,68 +444,79 @@ pub(crate) struct KeyContext<'a> {
     pub(crate) redraw: &'a mut bool,
 }
 
+/// Owned state behind a [`KeyContext`], for tests that press keys.
+#[cfg(test)]
+#[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // mirrors `KeyContext`
+pub(crate) struct KeyHarness {
+    pub(crate) input: PromptEditor,
+    pub(crate) help: bool,
+    pub(crate) picker: bool,
+    pub(crate) sidebar: bool,
+    pub(crate) quit: bool,
+    pub(crate) pending_task: Option<String>,
+    pub(crate) pending_display_prompt: Option<String>,
+    pub(crate) reducer: Reducer,
+    pub(crate) redraw: bool,
+}
+
+#[cfg(test)]
+impl KeyHarness {
+    pub(crate) fn context(&mut self) -> KeyContext<'_> {
+        KeyContext {
+            input: &mut self.input,
+            workspace: Path::new("."),
+            help: &mut self.help,
+            picker: &mut self.picker,
+            sidebar: &mut self.sidebar,
+            quit: &mut self.quit,
+            pending_task: &mut self.pending_task,
+            pending_display_prompt: &mut self.pending_display_prompt,
+            control: None,
+            reducer: &mut self.reducer,
+            redraw: &mut self.redraw,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::PromptEditor;
-    use crate::reducer::Reducer;
+
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    fn press_tab(input: &mut PromptEditor, sidebar: &mut bool) {
-        let mut help = false;
-        let mut picker = false;
-        let mut quit = false;
-        let mut pending_task = None;
-        let mut pending_display_prompt = None;
-        let mut reducer = Reducer::default();
-        let mut redraw = false;
-        let mut context = KeyContext {
-            input,
-            workspace: Path::new("."),
-            help: &mut help,
-            picker: &mut picker,
-            sidebar,
-            quit: &mut quit,
-            pending_task: &mut pending_task,
-            pending_display_prompt: &mut pending_display_prompt,
-            control: None,
-            reducer: &mut reducer,
-            redraw: &mut redraw,
-        };
+    fn press_tab(keys: &mut KeyHarness) {
         handle_key(
             KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
-            &mut context,
+            &mut keys.context(),
         );
     }
 
     #[test]
     fn tab_toggles_sidebar_when_no_mention_is_typed() {
-        let mut input = PromptEditor::default();
-        let mut sidebar = false;
-        press_tab(&mut input, &mut sidebar);
-        assert!(sidebar);
-        press_tab(&mut input, &mut sidebar);
-        assert!(!sidebar);
+        let mut keys = KeyHarness::default();
+        press_tab(&mut keys);
+        assert!(keys.sidebar);
+        press_tab(&mut keys);
+        assert!(!keys.sidebar);
     }
 
     #[test]
     fn tab_completes_mention_instead_of_toggling_sidebar() {
-        let mut input = PromptEditor::default();
-        input.insert('@');
-        let mut sidebar = false;
-        press_tab(&mut input, &mut sidebar);
-        assert!(!sidebar);
+        let mut keys = KeyHarness::default();
+        keys.input.insert('@');
+        press_tab(&mut keys);
+        assert!(!keys.sidebar);
     }
 
     #[test]
     fn terminal_states_select_rows_and_up_at_top_recalls_the_last_task() {
-        use loom_core::TaskControl;
         use loom_core::kernel::event::{EVENT_SCHEMA_VERSION, EventEnvelope, EventKind};
         use loom_core::kernel::id::TaskId;
         use loom_core::kernel::session::TaskStatus;
 
-        let mut reducer = Reducer::default();
-        reducer.begin_task("check the ledger");
+        let mut keys = KeyHarness::default();
+        keys.reducer.begin_task("check the ledger");
         let task_id = TaskId::new();
         let envelope = |sequence: u64, kind: EventKind| EventEnvelope {
             schema_version: EVENT_SCHEMA_VERSION,
@@ -514,36 +525,22 @@ mod tests {
             task_id,
             kind,
         };
-        reducer.reduce(&envelope(1, EventKind::TaskStarted), 0);
-        reducer.reduce(&envelope(2, EventKind::TurnStarted { turn: 1 }), 0);
-        reducer.reduce(&envelope(3, EventKind::TaskCompleted), 0);
-        assert_eq!(reducer.task.status, Some(TaskStatus::Completed));
-        assert_eq!(reducer.selection_targets().len(), 1, "turn 1 is selectable");
+        keys.reducer.reduce(&envelope(1, EventKind::TaskStarted), 0);
+        keys.reducer
+            .reduce(&envelope(2, EventKind::TurnStarted { turn: 1 }), 0);
+        keys.reducer
+            .reduce(&envelope(3, EventKind::TaskCompleted), 0);
+        assert_eq!(keys.reducer.task.status, Some(TaskStatus::Completed));
+        assert_eq!(
+            keys.reducer.selection_targets().len(),
+            1,
+            "turn 1 is selectable"
+        );
 
-        let mut input = PromptEditor::default();
-        let mut help = false;
-        let mut picker = false;
-        let mut sidebar = false;
-        let mut quit = false;
-        let mut pending_task = None;
-        let mut pending_display_prompt = None;
-        let mut redraw = false;
         let mut thread_scroll_back = 0usize;
         let mut sidebar_scroll_back = 0usize;
         {
-            let mut context = KeyContext {
-                input: &mut input,
-                workspace: Path::new("."),
-                help: &mut help,
-                picker: &mut picker,
-                sidebar: &mut sidebar,
-                quit: &mut quit,
-                pending_task: &mut pending_task,
-                pending_display_prompt: &mut pending_display_prompt,
-                control: None::<&'static TaskControl>,
-                reducer: &mut reducer,
-                redraw: &mut redraw,
-            };
+            let mut context = keys.context();
             // Down selects the first row even with no live task.
             route_event(
                 crossterm::event::Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
@@ -562,35 +559,15 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(input.text, "check the ledger");
-        assert_eq!(input.cursor, input.text.len());
+        assert_eq!(keys.input.text, "check the ledger");
+        assert_eq!(keys.input.cursor, keys.input.text.len());
     }
 
     #[test]
     fn idle_esc_does_not_quit_and_up_recalls_the_last_task() {
-        let mut input = PromptEditor::default();
-        let mut reducer = Reducer::default();
-        reducer.begin_task("inspect the retry path");
-        let mut help = false;
-        let mut picker = false;
-        let mut sidebar = false;
-        let mut quit = false;
-        let mut pending_task = None;
-        let mut pending_display_prompt = None;
-        let mut redraw = false;
-        let mut context = KeyContext {
-            input: &mut input,
-            workspace: Path::new("."),
-            help: &mut help,
-            picker: &mut picker,
-            sidebar: &mut sidebar,
-            quit: &mut quit,
-            pending_task: &mut pending_task,
-            pending_display_prompt: &mut pending_display_prompt,
-            control: None,
-            reducer: &mut reducer,
-            redraw: &mut redraw,
-        };
+        let mut keys = KeyHarness::default();
+        keys.reducer.begin_task("inspect the retry path");
+        let mut context = keys.context();
         {
             handle_key(
                 KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
@@ -598,70 +575,30 @@ mod tests {
             );
             handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &mut context);
         }
-        assert!(!quit, "idle Esc must leave the composer, not quit");
-        assert_eq!(input.text, "inspect the retry path");
-        assert_eq!(input.cursor, input.text.len());
+        assert!(!keys.quit, "idle Esc must leave the composer, not quit");
+        assert_eq!(keys.input.text, "inspect the retry path");
+        assert_eq!(keys.input.cursor, keys.input.text.len());
     }
 
     #[test]
     fn enter_on_an_empty_composer_sends_nothing() {
-        let mut input = PromptEditor::default();
-        let mut reducer = Reducer::default();
-        let mut help = false;
-        let mut picker = false;
-        let mut sidebar = false;
-        let mut quit = false;
-        let mut pending_task = None;
-        let mut pending_display_prompt = None;
-        let mut redraw = false;
-        let mut context = KeyContext {
-            input: &mut input,
-            workspace: Path::new("."),
-            help: &mut help,
-            picker: &mut picker,
-            sidebar: &mut sidebar,
-            quit: &mut quit,
-            pending_task: &mut pending_task,
-            pending_display_prompt: &mut pending_display_prompt,
-            control: None,
-            reducer: &mut reducer,
-            redraw: &mut redraw,
-        };
+        let mut keys = KeyHarness::default();
+        let mut context = keys.context();
         handle_key(
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
             &mut context,
         );
-        assert!(pending_task.is_none());
-        assert!(pending_display_prompt.is_none());
-        assert!(!quit);
+        assert!(keys.pending_task.is_none());
+        assert!(keys.pending_display_prompt.is_none());
+        assert!(!keys.quit);
     }
 
     #[test]
     fn ctrl_l_requests_a_redraw_and_resize_keeps_the_buffer() {
-        let mut input = PromptEditor::default();
-        input.insert('a');
-        input.insert('b');
-        let mut reducer = Reducer::default();
-        let mut help = false;
-        let mut picker = false;
-        let mut sidebar = false;
-        let mut quit = false;
-        let mut pending_task = None;
-        let mut pending_display_prompt = None;
-        let mut redraw = false;
-        let mut context = KeyContext {
-            input: &mut input,
-            workspace: Path::new("."),
-            help: &mut help,
-            picker: &mut picker,
-            sidebar: &mut sidebar,
-            quit: &mut quit,
-            pending_task: &mut pending_task,
-            pending_display_prompt: &mut pending_display_prompt,
-            control: None,
-            reducer: &mut reducer,
-            redraw: &mut redraw,
-        };
+        let mut keys = KeyHarness::default();
+        keys.input.insert('a');
+        keys.input.insert('b');
+        let mut context = keys.context();
         {
             handle_key(
                 KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL),
@@ -677,8 +614,8 @@ mod tests {
             )
             .unwrap();
         }
-        assert!(redraw);
-        assert_eq!(input.text, "ab");
-        assert_eq!(input.cursor, 2);
+        assert!(keys.redraw);
+        assert_eq!(keys.input.text, "ab");
+        assert_eq!(keys.input.cursor, 2);
     }
 }

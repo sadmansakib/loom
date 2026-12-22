@@ -22,7 +22,7 @@ use agent_client_protocol::v1::schema as acp;
 use loom_acp::{AcpState, ServerOptions, serve};
 use loom_core::kernel::model::{
     Message as ModelMessage, ModelCapabilities, ModelEvent, ModelProvider, ModelRequest,
-    ModelResponse, ModelStream, StopReason, Usage,
+    ModelResponse, ModelStream,
 };
 use loom_core::kernel::transcript::{AssistantMessage, ToolArguments, ToolCall, ToolCallId};
 use serde_json::json;
@@ -164,15 +164,7 @@ impl ModelProvider for ScriptedProvider {
                 // the authoritative Completed (the kernel forwards
                 // only deltas as TextDelta events — a Completed-only
                 // stream would carry no displayable text at all).
-                let response = ModelResponse {
-                    message: AssistantMessage {
-                        content: text.clone(),
-                        reasoning: None,
-                        tool_calls: Vec::new(),
-                        stop_reason: StopReason::EndTurn,
-                    },
-                    usage: Usage::default(),
-                };
+                let response = ModelResponse::from(AssistantMessage::text(text.clone()));
                 Box::pin(futures::stream::iter([
                     Ok(ModelEvent::TextDelta(text)),
                     Ok(ModelEvent::Completed(response)),
@@ -185,15 +177,7 @@ impl ModelProvider for ScriptedProvider {
                     name,
                     arguments: ToolArguments::try_from(arguments).expect("object arguments"),
                 };
-                let response = ModelResponse {
-                    message: AssistantMessage {
-                        content: String::new(),
-                        reasoning: None,
-                        tool_calls: vec![call],
-                        stop_reason: StopReason::ToolCalls,
-                    },
-                    usage: Usage::default(),
-                };
+                let response = ModelResponse::from(AssistantMessage::calling("", vec![call]));
                 Box::pin(futures::stream::iter([Ok(ModelEvent::Completed(response))]))
             }
         }
@@ -250,9 +234,31 @@ async fn await_request(capture: &Capture) {
     panic!("scripted provider never received a request");
 }
 
+/// Serves `options` in the background; returns the client's end.
+#[allow(clippy::print_stderr)] // test diagnostics
+fn spawn_server(options: ServerOptions) -> Channel {
+    let (client_end, agent_end) = Channel::duplex();
+    tokio::spawn(async move {
+        if let Err(error) = serve(agent_end, AcpState::new(options)).await {
+            eprintln!("test server ended: {error}");
+        }
+    });
+    client_end
+}
+
+async fn initialize(
+    cx: &agent_client_protocol::v1::ConnectionTo<Agent>,
+) -> acp::InitializeResponse {
+    cx.send_request(acp::InitializeRequest::new(
+        agent_client_protocol::schema::ProtocolVersion::V1,
+    ))
+    .block_task()
+    .await
+    .expect("initialize")
+}
+
 #[tokio::test]
 async fn initialize_new_session_and_prompt_run_end_to_end() {
-    let (client_end, agent_end) = Channel::duplex();
     let workspace = workspace();
     let updates: Arc<Mutex<Vec<CapturedUpdate>>> = Arc::new(Mutex::new(Vec::new()));
 
@@ -261,11 +267,7 @@ async fn initialize_new_session_and_prompt_run_end_to_end() {
             let provider = ScriptedProvider::new(vec![Script::Reply("Hello from loom.".into())]);
             loom_core::EngineOverrides::default().with_provider(Box::new(provider))
         }));
-    tokio::spawn(async move {
-        if let Err(error) = serve(agent_end, AcpState::new(options)).await {
-            eprintln!("test server ended: {error}");
-        }
-    });
+    let client_end = spawn_server(options);
 
     let capture = updates.clone();
     let wait_for = updates.clone();
@@ -284,13 +286,7 @@ async fn initialize_new_session_and_prompt_run_end_to_end() {
             agent_client_protocol::on_receive_notification!(),
         )
         .connect_with(client_end, async move |cx| {
-            let initialize = cx
-                .send_request(acp::InitializeRequest::new(
-                    agent_client_protocol::schema::ProtocolVersion::V1,
-                ))
-                .block_task()
-                .await
-                .expect("initialize");
+            let initialize = initialize(&cx).await;
             assert_eq!(
                 initialize
                     .agent_info
@@ -340,28 +336,17 @@ async fn initialize_new_session_and_prompt_run_end_to_end() {
 
 #[tokio::test]
 async fn unknown_session_prompt_is_an_error() {
-    let (client_end, agent_end) = Channel::duplex();
     let options = ServerOptions::new("scripted".into(), "test-model".into(), unique_db("unknown"))
         .with_overrides_factory(Arc::new(|| {
             let provider = ScriptedProvider::new(vec![Script::Reply(String::new())]);
             loom_core::EngineOverrides::default().with_provider(Box::new(provider))
         }));
-    tokio::spawn(async move {
-        if let Err(error) = serve(agent_end, AcpState::new(options)).await {
-            eprintln!("test server ended: {error}");
-        }
-    });
+    let client_end = spawn_server(options);
 
     let result = Client
         .v1()
         .connect_with(client_end, async move |cx| {
-            let _ = cx
-                .send_request(acp::InitializeRequest::new(
-                    agent_client_protocol::schema::ProtocolVersion::V1,
-                ))
-                .block_task()
-                .await
-                .expect("initialize");
+            initialize(&cx).await;
             let outcome = cx
                 .send_request(acp::PromptRequest::new(
                     acp::SessionId::new("no-such-session"),
@@ -381,7 +366,6 @@ async fn unknown_session_prompt_is_an_error() {
 
 #[tokio::test]
 async fn cancel_resolves_the_prompt_as_cancelled() {
-    let (client_end, agent_end) = Channel::duplex();
     let workspace = workspace();
     let capture = Capture::default();
     let factory_capture = capture.clone();
@@ -391,22 +375,12 @@ async fn cancel_resolves_the_prompt_as_cancelled() {
                 ScriptedProvider::with_capture(vec![Script::Hanging], factory_capture.clone());
             loom_core::EngineOverrides::default().with_provider(Box::new(provider))
         }));
-    tokio::spawn(async move {
-        if let Err(error) = serve(agent_end, AcpState::new(options)).await {
-            eprintln!("test server ended: {error}");
-        }
-    });
+    let client_end = spawn_server(options);
 
     let result = Client
         .v1()
         .connect_with(client_end, async move |cx| {
-            let _ = cx
-                .send_request(acp::InitializeRequest::new(
-                    agent_client_protocol::schema::ProtocolVersion::V1,
-                ))
-                .block_task()
-                .await
-                .expect("initialize");
+            initialize(&cx).await;
             let session = cx
                 .send_request(acp::NewSessionRequest::new(workspace))
                 .block_task()
@@ -434,7 +408,6 @@ async fn cancel_resolves_the_prompt_as_cancelled() {
 
 #[tokio::test]
 async fn concurrent_prompt_for_one_session_is_rejected() {
-    let (client_end, agent_end) = Channel::duplex();
     let workspace = workspace();
     let capture = Capture::default();
     let factory_capture = capture.clone();
@@ -448,22 +421,12 @@ async fn concurrent_prompt_for_one_session_is_rejected() {
             ScriptedProvider::with_capture(vec![Script::Hanging], factory_capture.clone());
         loom_core::EngineOverrides::default().with_provider(Box::new(provider))
     }));
-    tokio::spawn(async move {
-        if let Err(error) = serve(agent_end, AcpState::new(options)).await {
-            eprintln!("test server ended: {error}");
-        }
-    });
+    let client_end = spawn_server(options);
 
     let result = Client
         .v1()
         .connect_with(client_end, async move |cx| {
-            let _ = cx
-                .send_request(acp::InitializeRequest::new(
-                    agent_client_protocol::schema::ProtocolVersion::V1,
-                ))
-                .block_task()
-                .await
-                .expect("initialize");
+            initialize(&cx).await;
             let session = cx
                 .send_request(acp::NewSessionRequest::new(workspace))
                 .block_task()
@@ -507,7 +470,6 @@ async fn concurrent_prompt_for_one_session_is_rejected() {
 /// `Cancelled`.
 #[tokio::test]
 async fn cancel_does_not_poison_the_next_prompt() {
-    let (client_end, agent_end) = Channel::duplex();
     let workspace = workspace();
     let capture = Capture::default();
     let factory_capture = capture.clone();
@@ -523,22 +485,12 @@ async fn cancel_does_not_poison_the_next_prompt() {
         );
         loom_core::EngineOverrides::default().with_provider(Box::new(provider))
     }));
-    tokio::spawn(async move {
-        if let Err(error) = serve(agent_end, AcpState::new(options)).await {
-            eprintln!("test server ended: {error}");
-        }
-    });
+    let client_end = spawn_server(options);
 
     let result = Client
         .v1()
         .connect_with(client_end, async move |cx| {
-            let _ = cx
-                .send_request(acp::InitializeRequest::new(
-                    agent_client_protocol::schema::ProtocolVersion::V1,
-                ))
-                .block_task()
-                .await
-                .expect("initialize");
+            initialize(&cx).await;
             let session = cx
                 .send_request(acp::NewSessionRequest::new(workspace))
                 .block_task()
@@ -584,7 +536,6 @@ async fn cancel_does_not_poison_the_next_prompt() {
 /// is denied (fail closed) and the task continues to completion.
 #[tokio::test]
 async fn an_unanswered_permission_request_times_out_and_denies() {
-    let (client_end, agent_end) = Channel::duplex();
     let workspace = workspace();
     // The manifest policy makes every unknown program `ask`, which
     // routes through the ACP permission bridge.
@@ -613,11 +564,7 @@ async fn an_unanswered_permission_request_times_out_and_denies() {
     // Far below the shipped 120 s default, but far above the
     // round-trip cost so a fast answer would still win.
     options.permission_timeout = Duration::from_millis(300);
-    tokio::spawn(async move {
-        if let Err(error) = serve(agent_end, AcpState::new(options)).await {
-            eprintln!("test server ended: {error}");
-        }
-    });
+    let client_end = spawn_server(options);
 
     // The client receives the permission request and never answers —
     // an editor with a wedged dialog. Record its unique request id.
@@ -648,13 +595,7 @@ async fn an_unanswered_permission_request_times_out_and_denies() {
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(client_end, async move |cx| {
-            let _ = cx
-                .send_request(acp::InitializeRequest::new(
-                    agent_client_protocol::schema::ProtocolVersion::V1,
-                ))
-                .block_task()
-                .await
-                .expect("initialize");
+            initialize(&cx).await;
             let session = cx
                 .send_request(acp::NewSessionRequest::new(workspace))
                 .block_task()
@@ -685,7 +626,6 @@ async fn an_unanswered_permission_request_times_out_and_denies() {
 /// leaves the next prompt unaffected.
 #[tokio::test]
 async fn cancel_while_idle_does_not_affect_the_next_prompt() {
-    let (client_end, agent_end) = Channel::duplex();
     let workspace = workspace();
     let capture = Capture::default();
     let factory_capture = capture.clone();
@@ -701,22 +641,12 @@ async fn cancel_while_idle_does_not_affect_the_next_prompt() {
         );
         loom_core::EngineOverrides::default().with_provider(Box::new(provider))
     }));
-    tokio::spawn(async move {
-        if let Err(error) = serve(agent_end, AcpState::new(options)).await {
-            eprintln!("test server ended: {error}");
-        }
-    });
+    let client_end = spawn_server(options);
 
     let result = Client
         .v1()
         .connect_with(client_end, async move |cx| {
-            let _ = cx
-                .send_request(acp::InitializeRequest::new(
-                    agent_client_protocol::schema::ProtocolVersion::V1,
-                ))
-                .block_task()
-                .await
-                .expect("initialize");
+            initialize(&cx).await;
             let session = cx
                 .send_request(acp::NewSessionRequest::new(workspace))
                 .block_task()
@@ -762,30 +692,13 @@ async fn concurrent_load_of_the_same_session_id_is_rejected() {
     let db = unique_db("concurrent-load-create");
     let provider = ScriptedProvider::new(vec![Script::Reply("persist me".into())]);
     let (session_id_tx, session_id_rx) = tokio::sync::oneshot::channel();
-    let server_db = db.clone();
     let create_workspace = workspace.clone();
-    let (client_end, agent_end) = Channel::duplex();
-    tokio::spawn(async move {
-        if let Err(error) = serve(
-            agent_end,
-            AcpState::new(load_options(&server_db, &provider)),
-        )
-        .await
-        {
-            eprintln!("test server ended: {error}");
-        }
-    });
+    let client_end = spawn_server(load_options(&db, &provider));
 
     let result = Client
         .v1()
         .connect_with(client_end, async move |cx| {
-            let _ = cx
-                .send_request(acp::InitializeRequest::new(
-                    agent_client_protocol::schema::ProtocolVersion::V1,
-                ))
-                .block_task()
-                .await
-                .expect("initialize");
+            initialize(&cx).await;
             let created = cx
                 .send_request(acp::NewSessionRequest::new(create_workspace))
                 .block_task()
@@ -812,25 +725,13 @@ async fn concurrent_load_of_the_same_session_id_is_rejected() {
     let session_id = session_id_rx
         .await
         .expect("session id was returned by the creation connection");
-    let (client_end, agent_end) = Channel::duplex();
     let load_provider = ScriptedProvider::new(Vec::new());
-    tokio::spawn(async move {
-        if let Err(error) = serve(agent_end, AcpState::new(load_options(&db, &load_provider))).await
-        {
-            eprintln!("test server ended: {error}");
-        }
-    });
+    let client_end = spawn_server(load_options(&db, &load_provider));
 
     let result = Client
         .v1()
         .connect_with(client_end, async move |cx| {
-            let _ = cx
-                .send_request(acp::InitializeRequest::new(
-                    agent_client_protocol::schema::ProtocolVersion::V1,
-                ))
-                .block_task()
-                .await
-                .expect("initialize");
+            initialize(&cx).await;
             let load = cx.send_request(acp::LoadSessionRequest::new(
                 session_id.clone(),
                 workspace.clone(),
@@ -866,24 +767,13 @@ async fn session_load_resumes_a_persisted_session_across_connections() {
     let (session_id_tx, session_id_rx) = tokio::sync::oneshot::channel();
 
     // Connection 1: create the session, run one turn, keep the id.
-    let (client_end, agent_end) = Channel::duplex();
     let first_options = load_options(&db, &provider);
-    tokio::spawn(async move {
-        if let Err(error) = serve(agent_end, AcpState::new(first_options)).await {
-            eprintln!("test server ended: {error}");
-        }
-    });
+    let client_end = spawn_server(first_options);
     let first_workspace = workspace.clone();
     let result = Client
         .v1()
         .connect_with(client_end, async move |cx| {
-            let _ = cx
-                .send_request(acp::InitializeRequest::new(
-                    agent_client_protocol::schema::ProtocolVersion::V1,
-                ))
-                .block_task()
-                .await
-                .expect("initialize");
+            initialize(&cx).await;
             let session = cx
                 .send_request(acp::NewSessionRequest::new(first_workspace))
                 .block_task()
@@ -913,23 +803,12 @@ async fn session_load_resumes_a_persisted_session_across_connections() {
         .expect("session id was returned by the first connection");
 
     // Connection 2: same db, same workspace — load and continue.
-    let (client_end, agent_end) = Channel::duplex();
     let second_options = load_options(&db, &provider);
-    tokio::spawn(async move {
-        if let Err(error) = serve(agent_end, AcpState::new(second_options)).await {
-            eprintln!("test server ended: {error}");
-        }
-    });
+    let client_end = spawn_server(second_options);
     let result = Client
         .v1()
         .connect_with(client_end, async move |cx| {
-            let _ = cx
-                .send_request(acp::InitializeRequest::new(
-                    agent_client_protocol::schema::ProtocolVersion::V1,
-                ))
-                .block_task()
-                .await
-                .expect("initialize");
+            initialize(&cx).await;
             cx.send_request(acp::LoadSessionRequest::new(resumed_id.clone(), workspace))
                 .block_task()
                 .await
@@ -962,22 +841,11 @@ async fn session_load_of_an_unknown_id_is_an_error() {
     let workspace = workspace();
     let provider = ScriptedProvider::new(vec![]);
     let options = load_options(&unique_db("unknown-load"), &provider);
-    let (client_end, agent_end) = Channel::duplex();
-    tokio::spawn(async move {
-        if let Err(error) = serve(agent_end, AcpState::new(options)).await {
-            eprintln!("test server ended: {error}");
-        }
-    });
+    let client_end = spawn_server(options);
     let result = Client
         .v1()
         .connect_with(client_end, async move |cx| {
-            let _ = cx
-                .send_request(acp::InitializeRequest::new(
-                    agent_client_protocol::schema::ProtocolVersion::V1,
-                ))
-                .block_task()
-                .await
-                .expect("initialize");
+            initialize(&cx).await;
             // A well-formed v7 id that was never persisted.
             let fresh = uuid::Uuid::now_v7().to_string();
             let outcome = cx
@@ -1004,23 +872,12 @@ async fn session_load_rejects_non_v7_ids() {
     for bad in ["not-a-uuid", "00000000-0000-4000-8000-000000000000"] {
         let db = unique_db("non-v7-load");
         let options = load_options(&db, &provider);
-        let (client_end, agent_end) = Channel::duplex();
-        tokio::spawn(async move {
-            if let Err(error) = serve(agent_end, AcpState::new(options)).await {
-                eprintln!("test server ended: {error}");
-            }
-        });
+        let client_end = spawn_server(options);
         let workspace = workspace.clone();
         let result = Client
             .v1()
             .connect_with(client_end, async move |cx| {
-                let _ = cx
-                    .send_request(acp::InitializeRequest::new(
-                        agent_client_protocol::schema::ProtocolVersion::V1,
-                    ))
-                    .block_task()
-                    .await
-                    .expect("initialize");
+                initialize(&cx).await;
                 let outcome = cx
                     .send_request(acp::LoadSessionRequest::new(
                         acp::SessionId::new(bad),
@@ -1136,12 +993,7 @@ async fn forwarded_mcp_servers_attach_and_run_when_allowed() {
         loom_core::EngineOverrides::default().with_provider(Box::new(provider_for_factory.clone()))
     }));
 
-    let (client_end, agent_end) = Channel::duplex();
-    tokio::spawn(async move {
-        if let Err(error) = serve(agent_end, AcpState::new(options)).await {
-            eprintln!("test server ended: {error}");
-        }
-    });
+    let client_end = spawn_server(options);
 
     let capture_updates = updates.clone();
     let wait_for = updates.clone();
@@ -1160,13 +1012,7 @@ async fn forwarded_mcp_servers_attach_and_run_when_allowed() {
             agent_client_protocol::on_receive_notification!(),
         )
         .connect_with(client_end, async move |cx| {
-            let _ = cx
-                .send_request(acp::InitializeRequest::new(
-                    agent_client_protocol::schema::ProtocolVersion::V1,
-                ))
-                .block_task()
-                .await
-                .expect("initialize");
+            initialize(&cx).await;
             let mut new_session = acp::NewSessionRequest::new(workspace);
             new_session.mcp_servers = vec![mock_stdio_server()];
             let session = cx
@@ -1235,22 +1081,11 @@ async fn forwarded_mcp_servers_are_ignored_when_the_flag_is_off() {
     let capture = provider.capture();
     let options = load_options(&unique_db("mcp-off"), &provider);
 
-    let (client_end, agent_end) = Channel::duplex();
-    tokio::spawn(async move {
-        if let Err(error) = serve(agent_end, AcpState::new(options)).await {
-            eprintln!("test server ended: {error}");
-        }
-    });
+    let client_end = spawn_server(options);
     let result = Client
         .v1()
         .connect_with(client_end, async move |cx| {
-            let _ = cx
-                .send_request(acp::InitializeRequest::new(
-                    agent_client_protocol::schema::ProtocolVersion::V1,
-                ))
-                .block_task()
-                .await
-                .expect("initialize");
+            initialize(&cx).await;
             let mut new_session = acp::NewSessionRequest::new(workspace);
             new_session.mcp_servers = vec![mock_stdio_server()];
             let session = cx

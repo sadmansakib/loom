@@ -40,39 +40,13 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     let engine = runtime.block_on(Engine::open_async(EngineConfig {
-        provider,
-        model,
-        base_url: None,
-        models_url: None,
-        headers: Vec::new(),
-        reasoning_effort: loom_core::providers::ReasoningEffort::default(),
-        account: None,
-        workspace: std::env::current_dir()?,
-        system_prompt: None,
         max_turns: 8,
-        turn_budget: loom_core::kernel::agent::TurnBudget::default(),
-        task_budget: loom_core::kernel::agent::TaskBudget::default(),
-        context_editing: None,
-        db_path: loom_core::paths::db_path(),
-        persist: false,
-        read_only: false,
-        catalog: None,
-        scout: None,
-        routing: None,
-        stall_escalation_model: None,
-        background_commands: false,
-        symbols: false,
-        git: false,
-        skills: false,
-        native_skills_dir: None,
-        lessons: false,
-        mcp: false,
-        lsp: false,
-        budgets: loom_tools::ToolBudgets::default(),
-        prune: None,
-        autofix: false,
-        evidence_first: false,
-        evidence_tests: false,
+        ..EngineConfig::new(
+            provider,
+            model,
+            std::env::current_dir()?,
+            loom_core::paths::db_path(),
+        )
     }))?;
 
     // Observation: one unbounded channel, one printing consumer. A TUI or

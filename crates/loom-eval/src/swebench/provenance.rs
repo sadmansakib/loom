@@ -102,6 +102,45 @@ pub fn recorded_loom_digest(sweep_json: &serde_json::Value) -> Option<&str> {
     sweep_json.get("provenance")?.get("loom_sha256")?.as_str()
 }
 
+/// Refuses to extend an eval dir whose recorded `{prefix}*.json` sweeps
+/// ran a different engine build than `digest`. Reports that record no
+/// digest (a mini run, a pre-provenance report) extend freely.
+///
+/// # Errors
+///
+/// Returns the refusal as a `String`, naming the conflicting report.
+pub fn check_recorded_builds(eval_dir: &Path, prefix: &str, digest: &str) -> Result<(), String> {
+    for entry in std::fs::read_dir(eval_dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let is_sweep = path.extension().is_some_and(|e| e == "json")
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(prefix));
+        if !is_sweep {
+            continue;
+        }
+        let Some(report) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
+        else {
+            continue;
+        };
+        if let Some(recorded) = recorded_loom_digest(&report)
+            && recorded != digest
+        {
+            return Err(format!(
+                "refusing to run: {path} records engine build {recorded}, but the staged\n\
+                 binary is {digest} — a headline sweep must run one build.\n\
+                 Start a fresh --eval-dir (or remove the old sweeps) instead of\n\
+                 extending a mixed-build directory.",
+                path = path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// One headline, one engine build: aggregating (contrasting, summing)
 /// sweep reports that record *different* binary digests mixes builds
 /// into one number and is refused. Reports without provenance

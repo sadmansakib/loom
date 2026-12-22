@@ -404,27 +404,27 @@ mod tests {
         };
 
         let mut session = loom_core::Session::new(loom_core::SessionId::new());
-        session.transcript.push(Item::Assistant(AssistantMessage {
-            content: String::new(),
-            reasoning: None,
-            tool_calls: vec![
-                ToolCall {
-                    id: ToolCallId::try_from("call_1".to_owned()).expect("id"),
-                    name: "read_file".to_owned(),
-                    arguments: ToolArguments::try_from(serde_json::json!({"path": "src/a.rs"}))
+        session
+            .transcript
+            .push(Item::Assistant(AssistantMessage::calling(
+                "",
+                vec![
+                    ToolCall {
+                        id: ToolCallId::try_from("call_1".to_owned()).expect("id"),
+                        name: "read_file".to_owned(),
+                        arguments: ToolArguments::try_from(serde_json::json!({"path": "src/a.rs"}))
+                            .expect("args"),
+                    },
+                    ToolCall {
+                        id: ToolCallId::try_from("call_2".to_owned()).expect("id"),
+                        name: "search".to_owned(),
+                        arguments: ToolArguments::try_from(
+                            serde_json::json!({"command": "RetryPolicy"}),
+                        )
                         .expect("args"),
-                },
-                ToolCall {
-                    id: ToolCallId::try_from("call_2".to_owned()).expect("id"),
-                    name: "search".to_owned(),
-                    arguments: ToolArguments::try_from(
-                        serde_json::json!({"command": "RetryPolicy"}),
-                    )
-                    .expect("args"),
-                },
-            ],
-            stop_reason: loom_core::kernel::model::StopReason::ToolCalls,
-        }));
+                    },
+                ],
+            )));
         session.transcript.push(Item::ToolResult(ToolResult::new(
             ToolCallId::try_from("call_1".to_owned()).expect("id"),
             ToolStatus::Success,

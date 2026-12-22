@@ -703,42 +703,14 @@ fn main() {
             .unwrap_or_else(|error| panic!("hashing the staged loom binary: {error}"));
     provenance.denied_tools.clone_from(&args.deny_tool);
     provenance.feature_envs = feature_env_names(&args);
-    for entry in std::fs::read_dir(&base).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|e| e == "json")
-            && path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("swebench-sweep-"))
-        {
-            let Ok(body) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(recorded) = serde_json::from_str::<serde_json::Value>(&body) else {
-                continue;
-            };
-            // A mini run records no digest; so does a pre-provenance
-            // report. Both extend freely — only two DIFFERENT loom
-            // builds in one eval dir are refused.
-            if let Some(digest) = provenance.loom_sha256.as_deref()
-                && let Some(recorded) = swebench::recorded_loom_digest(&recorded)
-                && recorded != digest
-            {
-                eprintln!(
-                    "refusing to run: {path} records engine build {recorded}, but the staged\n\
-                     binary is {digest} — a headline sweep must run one build.\n\
-                     Start a fresh --eval-dir (or remove the old sweeps) instead of\n\
-                     extending a mixed-build directory.",
-                    path = path.display()
-                );
-                std::process::exit(2);
-            }
+    if let Some(digest) = provenance.loom_sha256.as_deref() {
+        if let Err(reason) = swebench::check_recorded_builds(&base, "swebench-sweep-", digest) {
+            eprintln!("{reason}");
+            std::process::exit(2);
         }
-    }
-    let loom_digest_path = base.join("loom.sha256");
-    if let Some(loom_sha256) = provenance.loom_sha256.as_deref() {
-        std::fs::write(&loom_digest_path, format!("{loom_sha256}\n"))
-            .unwrap_or_else(|error| panic!("{}: {error}", loom_digest_path.display()));
+        let path = base.join("loom.sha256");
+        std::fs::write(&path, format!("{digest}\n"))
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     }
     // Owned rows (instance_id, model, patch): patches must outlive the
     // per-run scope they were collected in; borrowed `Prediction`s are

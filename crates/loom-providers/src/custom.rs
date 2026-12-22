@@ -20,15 +20,15 @@
 use std::sync::Arc;
 
 use loom_kernel::model::{
-    ModelCapabilities, ModelError, ModelErrorKind, ModelProvider, ModelRequest, ModelStream,
+    ModelCapabilities, ModelErrorKind, ModelProvider, ModelRequest, ModelStream,
 };
 use serde_json::Value;
 
-use crate::http::{TimeoutConfig, body_excerpt, build_client};
+use crate::http::{TimeoutConfig, build_client};
 use crate::openai_wire::{WireOptions, build_request_body};
-use crate::openrouter::names_context_overflow;
+use crate::openrouter::gateway_status_kind;
 use crate::secret::SecretString;
-use crate::wire_stream::{WireEndpoint, stream_endpoint};
+use crate::wire_stream::{Connection, WireEndpoint, stream_endpoint};
 
 mod catalog;
 pub use catalog::{CustomCatalog, CustomModel};
@@ -131,36 +131,17 @@ impl CustomProvider {
     pub fn catalog(&self) -> &CustomCatalog {
         &self.catalog
     }
-
-    /// Classifies an HTTP status per the shared OpenAI-family error
-    /// model.
-    ///
-    /// Test-only alias for [`WireEndpoint::classify_status`]; the
-    /// adapter trait is the single implementation.
-    #[cfg(test)]
-    fn classify_status(status: reqwest::StatusCode, body: &str) -> ModelError {
-        <Self as WireEndpoint>::classify_status(status, body)
-    }
 }
 
 impl WireEndpoint for CustomProvider {
-    fn name(&self) -> &str {
-        PROVIDER_NAME
-    }
-
-    fn client(&self) -> &reqwest::Client {
-        &self.client
-    }
-
-    fn endpoint_url(&self) -> String {
-        format!(
-            "{}/chat/completions",
-            self.config.base_url.trim_end_matches('/')
-        )
-    }
-
-    fn api_key(&self) -> &str {
-        self.config.api_key.expose()
+    fn connection(&self) -> Connection<'_> {
+        Connection {
+            name: PROVIDER_NAME,
+            client: &self.client,
+            base_url: &self.config.base_url,
+            api_key: self.config.api_key.expose(),
+            timeouts: self.config.timeouts,
+        }
     }
 
     fn request_body(&self, request: &ModelRequest) -> Value {
@@ -207,10 +188,6 @@ impl WireEndpoint for CustomProvider {
             .collect()
     }
 
-    fn timeouts(&self) -> TimeoutConfig {
-        self.config.timeouts
-    }
-
     /// OpenRouter-format gateways surface upstream failures as a
     /// `finish_reason` of `error`; custom endpoints that do not use
     /// that convention never send it, so mapping it costs nothing and
@@ -222,22 +199,8 @@ impl WireEndpoint for CustomProvider {
         }
     }
 
-    fn classify_status(status: reqwest::StatusCode, body: &str) -> ModelError {
-        let mut kind = match status.as_u16() {
-            400 | 404 | 422 => ModelErrorKind::InvalidRequest,
-            401 | 403 => ModelErrorKind::Auth,
-            402 => ModelErrorKind::QuotaExhausted,
-            408 => ModelErrorKind::Transport,
-            429 => ModelErrorKind::RateLimited,
-            503 => ModelErrorKind::Overloaded,
-            _ if status.is_client_error() => ModelErrorKind::InvalidRequest,
-            _ => ModelErrorKind::Server,
-        };
-        if kind == ModelErrorKind::InvalidRequest && names_context_overflow(body) {
-            kind = ModelErrorKind::ContextOverflow;
-        }
-        ModelError::new(kind, format!("HTTP {status}: {}", body_excerpt(body)))
-            .with_http_status(status.as_u16())
+    fn status_kind(status: reqwest::StatusCode, body: &str) -> ModelErrorKind {
+        gateway_status_kind(status, body)
     }
 
     /// Many gateways (`LiteLLM` and `OpenRouter`-format proxies alike)

@@ -15,15 +15,9 @@ fn write_file_script(path: &str, content: &str) -> Vec<Result<ModelEvent, ModelE
         }))
         .expect("arguments"),
     };
-    vec![Ok(ModelEvent::Completed(ModelResponse {
-        message: AssistantMessage {
-            content: String::new(),
-            reasoning: None,
-            tool_calls: vec![call],
-            stop_reason: StopReason::ToolCalls,
-        },
-        usage: Usage::default(),
-    }))]
+    vec![Ok(ModelEvent::Completed(ModelResponse::from(
+        AssistantMessage::calling("", vec![call]),
+    )))]
 }
 
 /// One script: a non-mutating `run_command` turn.
@@ -38,24 +32,17 @@ fn echo_command_script() -> Vec<Result<ModelEvent, ModelError>> {
         }))
         .expect("arguments"),
     };
-    vec![Ok(ModelEvent::Completed(ModelResponse {
-        message: AssistantMessage {
-            content: String::new(),
-            reasoning: None,
-            tool_calls: vec![call],
-            stop_reason: StopReason::ToolCalls,
-        },
-        usage: Usage::default(),
-    }))]
+    vec![Ok(ModelEvent::Completed(ModelResponse::from(
+        AssistantMessage::calling("", vec![call]),
+    )))]
 }
 
 #[tokio::test]
 async fn a_mutation_at_the_grant_limit_extends_the_turn_budget() {
     let base = tempfile::tempdir().expect("tempdir");
     let workspace = rename_fixture(base.path());
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = workspace.clone();
-    config.db_path = base.path().join("loom.db");
     config.max_turns = 3;
     config.turn_budget = TurnBudget {
         initial_turns: 1,
@@ -67,12 +54,11 @@ async fn a_mutation_at_the_grant_limit_extends_the_turn_budget() {
     let engine = Engine::open_with(
         config,
         EngineOverrides {
-            provider: Some(Box::new(FakeProvider::scripted(vec![
+            bare_loop: true,
+            ..replay(vec![
                 write_file_script("note.txt", "hello"),
                 FakeProvider::end_turn_script("done"),
-            ]))),
-            bare_loop: true,
-            ..EngineOverrides::default()
+            ])
         },
     )
     .expect("engine");
@@ -105,9 +91,8 @@ async fn a_mutation_at_the_grant_limit_extends_the_turn_budget() {
 async fn an_idle_run_at_the_grant_limit_stops() {
     let base = tempfile::tempdir().expect("tempdir");
     let workspace = rename_fixture(base.path());
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = workspace.clone();
-    config.db_path = base.path().join("loom.db");
     config.max_turns = 3;
     config.turn_budget = TurnBudget {
         initial_turns: 1,
@@ -117,11 +102,8 @@ async fn an_idle_run_at_the_grant_limit_stops() {
     let engine = Engine::open_with(
         config,
         EngineOverrides {
-            provider: Some(Box::new(FakeProvider::scripted(
-                vec![echo_command_script()],
-            ))),
             bare_loop: true,
-            ..EngineOverrides::default()
+            ..replay(vec![echo_command_script()])
         },
     )
     .expect("engine");
@@ -153,19 +135,17 @@ async fn an_idle_run_at_the_grant_limit_stops() {
 async fn the_default_turn_budget_is_inert() {
     let base = tempfile::tempdir().expect("tempdir");
     let workspace = rename_fixture(base.path());
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = workspace.clone();
-    config.db_path = base.path().join("loom.db");
     config.max_turns = 2;
     let engine = Engine::open_with(
         config,
         EngineOverrides {
-            provider: Some(Box::new(FakeProvider::scripted(vec![
+            bare_loop: true,
+            ..replay(vec![
                 echo_command_script(),
                 FakeProvider::end_turn_script("done"),
-            ]))),
-            bare_loop: true,
-            ..EngineOverrides::default()
+            ])
         },
     )
     .expect("engine");

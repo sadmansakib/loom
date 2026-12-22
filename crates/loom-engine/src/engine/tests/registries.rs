@@ -127,15 +127,9 @@ async fn a_denied_tool_refuses_where_the_same_build_would_rewrite() {
             }
         };
         let provider = Box::new(FakeProvider::scripted(vec![
-            vec![Ok(ModelEvent::Completed(ModelResponse {
-                message: AssistantMessage {
-                    content: String::new(),
-                    reasoning: None,
-                    tool_calls: vec![call],
-                    stop_reason: StopReason::ToolCalls,
-                },
-                usage: Usage::default(),
-            }))],
+            vec![Ok(ModelEvent::Completed(ModelResponse::from(
+                AssistantMessage::calling("", vec![call]),
+            )))],
             FakeProvider::end_turn_script("done"),
         ]));
         let overrides = EngineOverrides::default().with_provider(provider);

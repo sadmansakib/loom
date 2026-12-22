@@ -70,7 +70,7 @@ pub fn head_line(raw: &str) -> String {
 mod tests {
     use super::*;
     use crate::id::SessionId;
-    use crate::model::StopReason;
+
     use crate::transcript::{AssistantMessage, Item};
 
     #[test]
@@ -85,16 +85,14 @@ mod tests {
         // (paired results), which is also how real transcripts grow.
         session
             .append_turn(
-                AssistantMessage {
-                    content: String::new(),
-                    reasoning: None,
-                    tool_calls: vec![crate::tool_call::ToolCall {
+                AssistantMessage::calling(
+                    "",
+                    vec![crate::tool_call::ToolCall {
                         id: "call-1".to_owned().try_into().unwrap(),
                         name: "search".to_owned(),
                         arguments: serde_json::json!({}).try_into().unwrap(),
                     }],
-                    stop_reason: StopReason::ToolCalls,
-                },
+                ),
                 vec![crate::transcript::ToolResult::new(
                     "call-1".to_owned().try_into().unwrap(),
                     crate::transcript::ToolStatus::Success,
@@ -104,12 +102,7 @@ mod tests {
             )
             .unwrap();
         session
-            .push_item(Item::Assistant(AssistantMessage {
-                content: "done".to_owned(),
-                reasoning: None,
-                tool_calls: Vec::new(),
-                stop_reason: StopReason::EndTurn,
-            }))
+            .push_item(Item::Assistant(AssistantMessage::text("done")))
             .unwrap();
         let rows = boundaries(&session);
         let kinds: Vec<&str> = rows.iter().map(|row| row.kind.as_str()).collect();

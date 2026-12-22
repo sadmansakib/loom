@@ -194,15 +194,9 @@ fn harness_telemetry_maps_to_nothing() {
     for kind in [
         EventKind::TurnStarted { turn: 1 },
         EventKind::ModelCompleted {
-            response: loom_core::kernel::model::ModelResponse {
-                message: loom_core::kernel::transcript::AssistantMessage {
-                    content: String::new(),
-                    reasoning: None,
-                    tool_calls: Vec::new(),
-                    stop_reason: loom_core::kernel::model::StopReason::EndTurn,
-                },
-                usage: loom_core::kernel::model::Usage::default(),
-            },
+            response: loom_core::kernel::model::ModelResponse::from(
+                loom_core::kernel::transcript::AssistantMessage::text(""),
+            ),
         },
         EventKind::LoopNudge {
             text: "nudge".into(),

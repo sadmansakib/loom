@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use loom_kernel::context::{AgentConfig, DefaultContextCompiler, PruneConfig};
 use loom_kernel::model::{
     ModelCapabilities, ModelError, ModelErrorKind, ModelEvent, ModelProvider, ModelRequest,
-    ModelResponse, ModelStream, StopReason, Usage,
+    ModelResponse, ModelStream,
 };
 use loom_kernel::session::TaskStatus;
 use loom_kernel::store::MemorySessionStore;
@@ -40,15 +40,9 @@ impl FakeProvider {
     /// One script: a single response that answers with `text` and ends
     /// its turn.
     fn end_turn_script(text: &str) -> Vec<Result<ModelEvent, ModelError>> {
-        vec![Ok(ModelEvent::Completed(ModelResponse {
-            message: AssistantMessage {
-                content: text.to_owned(),
-                reasoning: None,
-                tool_calls: Vec::new(),
-                stop_reason: StopReason::EndTurn,
-            },
-            usage: Usage::default(),
-        }))]
+        vec![Ok(ModelEvent::Completed(ModelResponse::from(
+            AssistantMessage::text(text),
+        )))]
     }
 
     /// Scripts for two tasks: the first ends its turn, the second fails
@@ -75,6 +69,19 @@ impl ModelProvider for FakeProvider {
         let script = self.scripts.lock().unwrap().pop_front().unwrap_or_default();
         Box::pin(stream::iter(script))
     }
+}
+
+/// Overrides replaying `scripts`, one per model request.
+fn replay(scripts: Vec<Vec<Result<ModelEvent, ModelError>>>) -> EngineOverrides {
+    EngineOverrides::default().with_provider(Box::new(FakeProvider::scripted(scripts)))
+}
+
+/// [`test_config`] with its workspace and database under `base`.
+fn test_config_in(base: &std::path::Path) -> EngineConfig {
+    let mut config = test_config();
+    config.workspace = base.to_path_buf();
+    config.db_path = base.join("loom.db");
+    config
 }
 
 /// An engine around a fake provider with an in-memory store — the

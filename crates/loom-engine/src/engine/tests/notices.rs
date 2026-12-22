@@ -15,15 +15,9 @@ fn two_identical_commands_script() -> Vec<Result<ModelEvent, ModelError>> {
         }))
         .expect("arguments"),
     };
-    vec![Ok(ModelEvent::Completed(ModelResponse {
-        message: AssistantMessage {
-            content: String::new(),
-            reasoning: None,
-            tool_calls: vec![call(), call()],
-            stop_reason: StopReason::ToolCalls,
-        },
-        usage: Usage::default(),
-    }))]
+    vec![Ok(ModelEvent::Completed(ModelResponse::from(
+        AssistantMessage::calling("", vec![call(), call()]),
+    )))]
 }
 
 #[tokio::test]
@@ -48,9 +42,8 @@ async fn harness_notices_dedupe_within_a_batch() {
         std::env::temp_dir().join(format!("loom-trust-engine-{}.toml", std::process::id())),
     );
     loom_tools::trust::pin(&workspace).expect("pin manifest");
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = workspace.clone();
-    config.db_path = base.path().join("loom.db");
     // A tool turn plus the closing turn.
     config.max_turns = 2;
     // Two identical unconfined commands in one turn: the
@@ -58,13 +51,10 @@ async fn harness_notices_dedupe_within_a_batch() {
     // not of each call — one event, not two.
     let engine = Engine::open_with(
         config,
-        EngineOverrides {
-            provider: Some(Box::new(FakeProvider::scripted(vec![
-                two_identical_commands_script(),
-                FakeProvider::end_turn_script("done"),
-            ]))),
-            ..EngineOverrides::default()
-        },
+        replay(vec![
+            two_identical_commands_script(),
+            FakeProvider::end_turn_script("done"),
+        ]),
     )
     .expect("engine");
 

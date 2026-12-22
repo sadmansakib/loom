@@ -11,7 +11,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use loom_kernel::model::{
     Message, ModelCapabilities, ModelError, ModelErrorKind, ModelEvent, ModelProvider,
-    ModelRequest, ModelResponse, ModelStream, StopReason, Usage,
+    ModelRequest, ModelResponse, ModelStream,
 };
 use loom_kernel::tool::ToolSpec;
 use loom_kernel::transcript::AssistantMessage;
@@ -41,15 +41,10 @@ impl ModelProvider for TestProvider {
     }
 
     fn stream<'a>(&'a self, request: &'a ModelRequest) -> ModelStream<'a> {
-        let response = ModelResponse {
-            message: AssistantMessage {
-                content: format!("echo: {} message(s)", request.messages.len()),
-                reasoning: None,
-                tool_calls: Vec::new(),
-                stop_reason: StopReason::EndTurn,
-            },
-            usage: Usage::default(),
-        };
+        let response = ModelResponse::from(AssistantMessage::text(format!(
+            "echo: {} message(s)",
+            request.messages.len()
+        )));
         Box::pin(futures::stream::iter([Ok(ModelEvent::Completed(response))]))
     }
 }
@@ -76,26 +71,22 @@ fn capabilities_buildable_outside_core() {
 fn request_buildable_and_streamable_outside_core() {
     let provider = TestProvider;
     let request = ModelRequest {
-        model: "capable".into(),
-        messages: vec![
-            Message::System {
-                text: "test".into(),
-            },
-            Message::User {
-                text: "hello".into(),
-            },
-        ],
         tools: vec![ToolSpec {
             name: "noop".into(),
             description: "does nothing".into(),
             parameters: serde_json::json!({"type": "object"}),
         }],
-        max_tokens: None,
-        temperature: None,
-        stable_prefix_messages: None,
-        context_editing: None,
-        reasoning_effort: None,
-        session_id: None,
+        ..ModelRequest::new(
+            "capable",
+            vec![
+                Message::System {
+                    text: "test".into(),
+                },
+                Message::User {
+                    text: "hello".into(),
+                },
+            ],
+        )
     };
 
     let stream = provider.stream(&request);

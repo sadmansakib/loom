@@ -116,17 +116,12 @@ pub fn load_dataset_cached(eval_dir: &Path) -> Option<Vec<SweInstance>> {
     None
 }
 
-/// Fetches the Verified split through the HF datasets-server rows API
-/// (plain JSON, 100 rows per page) and returns the canonical JSONL.
-/// Live-only: called by the runner when no cache exists.
-///
-/// # Errors
-///
-/// Returns the error as a `String` when the HTTP client cannot be built,
-/// a page request or JSON decode fails, a page lacks a `rows` array or
-/// `num_rows_total`, a row fails to deserialize, or the fetched shape
-/// drifts from the expected row count.
-pub async fn fetch_dataset_verified() -> Result<String, String> {
+/// Fetches every row of a (URL-encoded) dataset's test split, 100 per
+/// page, and fails when the shape drifts from `expected_rows`.
+pub(crate) async fn fetch_rows<T: serde::de::DeserializeOwned>(
+    dataset: &str,
+    expected_rows: usize,
+) -> Result<Vec<T>, String> {
     let client = reqwest::Client::builder()
         .user_agent(concat!("loom-eval/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -135,7 +130,7 @@ pub async fn fetch_dataset_verified() -> Result<String, String> {
     let mut total: Option<usize> = None;
     while total.is_none_or(|total| instances.len() < total) {
         let url = format!(
-            "https://datasets-server.huggingface.co/rows?dataset=princeton-nlp%2FSWE-bench_Verified&config=default&split=test&offset={}&length=100",
+            "https://datasets-server.huggingface.co/rows?dataset={dataset}&config=default&split=test&offset={}&length=100",
             instances.len()
         );
         let response = client
@@ -170,8 +165,8 @@ pub async fn fetch_dataset_verified() -> Result<String, String> {
         for row in rows {
             // Each entry is {"row_idx": n, "row": {…instance…}}; going
             // through `from_value` keeps the tolerant field decoding in
-            // one place (SweInstance's serde impl).
-            let instance: SweInstance = serde_json::from_value(row["row"].clone())
+            // one place (each row type's serde impl).
+            let instance: T = serde_json::from_value(row["row"].clone())
                 .map_err(|error| format!("dataset row: {error}"))?;
             instances.push(instance);
         }
@@ -188,13 +183,29 @@ pub async fn fetch_dataset_verified() -> Result<String, String> {
     // be `None` here; surface the impossible case as a drift error
     // rather than a panic.
     let total = total.ok_or("dataset fetch never advertised num_rows_total")?;
-    if total != EXPECTED_ROWS || instances.len() != total {
+    if total != expected_rows || instances.len() != total {
         return Err(format!(
-            "dataset shape drifted: {} rows fetched of {} advertised (expected {EXPECTED_ROWS})",
+            "dataset shape drifted: {} rows fetched of {} advertised (expected {expected_rows})",
             instances.len(),
             total
         ));
     }
+    Ok(instances)
+}
+
+/// Fetches the Verified split through the HF datasets-server rows API
+/// (plain JSON, 100 rows per page) and returns the canonical JSONL.
+/// Live-only: called by the runner when no cache exists.
+///
+/// # Errors
+///
+/// Returns the error as a `String` when the HTTP client cannot be built,
+/// a page request or JSON decode fails, a page lacks a `rows` array or
+/// `num_rows_total`, a row fails to deserialize, or the fetched shape
+/// drifts from the expected row count.
+pub async fn fetch_dataset_verified() -> Result<String, String> {
+    let instances: Vec<SweInstance> =
+        fetch_rows("princeton-nlp%2FSWE-bench_Verified", EXPECTED_ROWS).await?;
     // Canonical order (as served), one instance per line.
     let mut lines = Vec::with_capacity(instances.len());
     for instance in &instances {

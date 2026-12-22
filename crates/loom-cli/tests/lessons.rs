@@ -8,7 +8,6 @@
 use std::process::Command;
 
 use loom_core::kernel::id::SessionId;
-use loom_core::kernel::model::StopReason;
 use loom_core::kernel::session::Session;
 use loom_core::kernel::store::SessionStore;
 use loom_core::kernel::transcript::{
@@ -45,12 +44,7 @@ fn commit(
         let call_id = format!("c{index}");
         let planned = session
             .plan_turn(
-                AssistantMessage {
-                    content: String::new(),
-                    reasoning: None,
-                    tool_calls: vec![call(&call_id, name)],
-                    stop_reason: StopReason::ToolCalls,
-                },
+                AssistantMessage::calling("", vec![call(&call_id, name)]),
                 vec![result(&call_id, status)],
             )
             .unwrap();

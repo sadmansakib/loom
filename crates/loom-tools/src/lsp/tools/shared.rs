@@ -153,9 +153,9 @@ pub(super) fn spec_of(
     }
 }
 
-/// Declares one read tool: struct + constructor + cached spec. The
-/// `Tool` impl stays per-tool (single, non-conflicting) because each
-/// `call` body is unique.
+/// Declares one read tool: struct, constructor, cached spec, and the
+/// `Tool` impl. The tool itself supplies only
+/// `async fn run(&LspInner, &ToolContext, $input)`.
 macro_rules! lsp_read_tool {
     ($ty:ident, $name:literal, $desc:literal, $input:ty) => {
         pub struct $ty {
@@ -171,6 +171,29 @@ macro_rules! lsp_read_tool {
             fn spec_ref() -> &'static ToolSpec {
                 static SPEC: OnceLock<ToolSpec> = OnceLock::new();
                 SPEC.get_or_init(|| spec_of($name, $desc, crate::schema::parameters::<$input>()))
+            }
+        }
+
+        impl loom_kernel::tool::Tool for $ty {
+            fn spec(&self) -> &ToolSpec {
+                Self::spec_ref()
+            }
+
+            fn is_read_only(&self) -> bool {
+                true
+            }
+
+            fn call(
+                &self,
+                input: serde_json::Value,
+                ctx: &ToolContext,
+            ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+                let ctx = ctx.clone();
+                Box::pin(async move {
+                    let input: $input = serde_json::from_value(input)
+                        .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
+                    Self::run(&self.inner, &ctx, input).await
+                })
             }
         }
     };

@@ -14,15 +14,9 @@ fn run_background_script() -> Vec<Result<ModelEvent, ModelError>> {
         }))
         .expect("arguments"),
     };
-    vec![Ok(ModelEvent::Completed(ModelResponse {
-        message: AssistantMessage {
-            content: String::new(),
-            reasoning: None,
-            tool_calls: vec![call],
-            stop_reason: StopReason::ToolCalls,
-        },
-        usage: Usage::default(),
-    }))]
+    vec![Ok(ModelEvent::Completed(ModelResponse::from(
+        AssistantMessage::calling("", vec![call]),
+    )))]
 }
 
 /// One script: an assistant turn that asks `command_status` for the
@@ -37,15 +31,9 @@ fn command_status_script() -> Vec<Result<ModelEvent, ModelError>> {
         }))
         .expect("arguments"),
     };
-    vec![Ok(ModelEvent::Completed(ModelResponse {
-        message: AssistantMessage {
-            content: String::new(),
-            reasoning: None,
-            tool_calls: vec![call],
-            stop_reason: StopReason::ToolCalls,
-        },
-        usage: Usage::default(),
-    }))]
+    vec![Ok(ModelEvent::Completed(ModelResponse::from(
+        AssistantMessage::calling("", vec![call]),
+    )))]
 }
 
 #[tokio::test]
@@ -57,22 +45,17 @@ async fn background_completions_steer_into_the_next_task() {
     // steered into the opening turn of the next task instead of
     // being lost.
     let base = tempfile::tempdir().expect("tempdir");
-    let mut config = test_config();
-    config.workspace = base.path().to_path_buf();
-    config.db_path = base.path().join("loom.db");
+    let mut config = test_config_in(base.path());
     config.background_commands = true;
     config.max_turns = 10;
     let engine = Engine::open_with(
         config,
-        EngineOverrides {
-            provider: Some(Box::new(FakeProvider::scripted(vec![
-                run_background_script(),
-                FakeProvider::end_turn_script("detached"),
-                command_status_script(),
-                FakeProvider::end_turn_script("observed"),
-            ]))),
-            ..EngineOverrides::default()
-        },
+        replay(vec![
+            run_background_script(),
+            FakeProvider::end_turn_script("detached"),
+            command_status_script(),
+            FakeProvider::end_turn_script("observed"),
+        ]),
     )
     .expect("engine");
 

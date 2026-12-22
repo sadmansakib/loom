@@ -70,12 +70,6 @@ impl RoutingConfig {
 
 impl Tier {
     #[must_use]
-    /// Whether this tier is the run's own model.
-    pub fn is_medium(self) -> bool {
-        self == Tier::Medium
-    }
-
-    #[must_use]
     /// The tier name as written in notices and traces.
     pub fn as_str(self) -> &'static str {
         match self {

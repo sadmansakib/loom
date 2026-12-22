@@ -35,7 +35,8 @@ type Pending = std::sync::Mutex<BTreeMap<u64, oneshot::Sender<Result<Value, Stri
 /// from the manifest) and is killed when the handle drops.
 pub struct McpServerProcess {
     name: String,
-    child: Child,
+    /// Held for its kill-on-drop.
+    _child: Child,
     stdin: Arc<Mutex<ChildStdin>>,
     pending: Arc<Pending>,
     next_id: AtomicU64,
@@ -122,7 +123,7 @@ impl McpServerProcess {
 
         Ok(Self {
             name: name.to_owned(),
-            child,
+            _child: child,
             stdin,
             pending,
             next_id: AtomicU64::new(1),
@@ -433,11 +434,6 @@ impl McpServerProcess {
             timeout,
         )
         .await
-    }
-
-    /// Whether the child has exited (diagnostics only).
-    pub fn try_wait_exited(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(Some(_)))
     }
 }
 

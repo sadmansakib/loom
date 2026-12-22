@@ -4,21 +4,18 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use futures::stream;
-use loom_engine::{
-    Engine, EngineConfig, EngineOverrides, ReasoningEffort, TaskControl, TurnBudget,
-};
+use loom_engine::{Engine, EngineConfig, EngineOverrides, TaskControl};
 use loom_kernel::agent::{TaskError, TaskSummary};
 use loom_kernel::context::PruneConfig;
 use loom_kernel::event::ChannelEventSink;
 use loom_kernel::model::{
     ModelCapabilities, ModelError, ModelErrorKind, ModelEvent, ModelProvider, ModelRequest,
-    ModelResponse, ModelStream, StopReason, Usage,
+    ModelResponse, ModelStream, StopReason,
 };
 use loom_kernel::session::TaskStatus;
 use loom_kernel::transcript::{
     AssistantMessage, Item, ToolArguments, ToolCall, ToolCallId, ToolStatus,
 };
-use loom_tools::ToolBudgets;
 use serde_json::json;
 
 struct ScriptedProvider {
@@ -52,15 +49,14 @@ impl ScriptedProvider {
         tool_calls: Vec<ToolCall>,
         stop_reason: StopReason,
     ) -> Vec<Result<ModelEvent, ModelError>> {
-        vec![Ok(ModelEvent::Completed(ModelResponse {
-            message: AssistantMessage {
+        vec![Ok(ModelEvent::Completed(ModelResponse::from(
+            AssistantMessage {
                 content: content.to_owned(),
                 reasoning: None,
                 tool_calls,
                 stop_reason,
             },
-            usage: Usage::default(),
-        }))]
+        )))]
     }
 }
 
@@ -100,39 +96,10 @@ impl ModelProvider for ScriptedProvider {
 
 fn config(workspace: std::path::PathBuf, db_path: std::path::PathBuf) -> EngineConfig {
     EngineConfig {
-        provider: "deepseek".to_owned(),
-        model: "deepseek-flash".to_owned(),
-        base_url: None,
-        models_url: None,
-        headers: Vec::new(),
-        reasoning_effort: ReasoningEffort::default(),
-        account: None,
-        workspace,
-        system_prompt: None,
         max_turns: 4,
-        turn_budget: TurnBudget::default(),
-        task_budget: loom_kernel::agent::TaskBudget::default(),
-        context_editing: None,
-        db_path,
         persist: true,
-        read_only: false,
-        catalog: None,
-        scout: None,
-        routing: None,
-        stall_escalation_model: None,
-        background_commands: false,
-        symbols: false,
-        git: false,
-        skills: false,
-        native_skills_dir: None,
-        lessons: false,
-        mcp: false,
-        lsp: false,
-        budgets: ToolBudgets::default(),
         prune: Some(PruneConfig::default()),
-        autofix: false,
-        evidence_first: false,
-        evidence_tests: false,
+        ..EngineConfig::new("deepseek", "deepseek-flash", workspace, db_path)
     }
 }
 

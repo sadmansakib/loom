@@ -14,15 +14,9 @@ fn read_only_turn_script() -> Vec<Result<ModelEvent, ModelError>> {
         }))
         .expect("arguments"),
     };
-    vec![Ok(ModelEvent::Completed(ModelResponse {
-        message: AssistantMessage {
-            content: String::new(),
-            reasoning: None,
-            tool_calls: vec![call],
-            stop_reason: StopReason::ToolCalls,
-        },
-        usage: Usage::default(),
-    }))]
+    vec![Ok(ModelEvent::Completed(ModelResponse::from(
+        AssistantMessage::calling("", vec![call]),
+    )))]
 }
 
 fn escalation_agent() -> Agent {
@@ -45,19 +39,16 @@ fn escalation_agent() -> Agent {
 async fn stalled_task_forks_and_escalates_on_a_second_model() {
     let base = tempfile::tempdir().expect("tempdir");
     std::fs::write(base.path().join("Cargo.toml"), "[workspace]\n").expect("fixture");
-    let mut config = test_config();
-    config.workspace = base.path().to_path_buf();
-    config.db_path = base.path().join("loom.db");
+    let mut config = test_config_in(base.path());
     config.persist = true;
     config.max_turns = 14; // nudge lands at 12, exhaustion at 14
     let main_scripts: Vec<_> = std::iter::repeat_n(read_only_turn_script(), 14).collect();
     let engine = Engine::open_with(
         config,
         EngineOverrides {
-            provider: Some(Box::new(FakeProvider::scripted(main_scripts))),
             fast_paths: Some(false),
             stall_escalation: Some(("escalation-model".to_owned(), Arc::new(escalation_agent()))),
-            ..Default::default()
+            ..replay(main_scripts)
         },
     )
     .expect("engine");
@@ -120,18 +111,15 @@ async fn stalled_task_forks_and_escalates_on_a_second_model() {
 async fn plain_exhaustion_without_nudge_does_not_escalate() {
     let base = tempfile::tempdir().expect("tempdir");
     std::fs::write(base.path().join("Cargo.toml"), "[workspace]\n").expect("fixture");
-    let mut config = test_config();
-    config.workspace = base.path().to_path_buf();
-    config.db_path = base.path().join("loom.db");
+    let mut config = test_config_in(base.path());
     config.persist = true;
     config.max_turns = 3; // below the nudge threshold
     let main_scripts: Vec<_> = std::iter::repeat_n(read_only_turn_script(), 3).collect();
     let engine = Engine::open_with(
         config,
         EngineOverrides {
-            provider: Some(Box::new(FakeProvider::scripted(main_scripts))),
             fast_paths: Some(false),
-            ..Default::default()
+            ..replay(main_scripts)
         },
     )
     .expect("engine");

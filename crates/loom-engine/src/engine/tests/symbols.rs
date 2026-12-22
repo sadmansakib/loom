@@ -16,15 +16,9 @@ fn edit_file_miss_script(path: &str, old: &str) -> Vec<Result<ModelEvent, ModelE
         }))
         .expect("arguments"),
     };
-    vec![Ok(ModelEvent::Completed(ModelResponse {
-        message: AssistantMessage {
-            content: String::new(),
-            reasoning: None,
-            tool_calls: vec![call],
-            stop_reason: StopReason::ToolCalls,
-        },
-        usage: Usage::default(),
-    }))]
+    vec![Ok(ModelEvent::Completed(ModelResponse::from(
+        AssistantMessage::calling("", vec![call]),
+    )))]
 }
 
 /// Roadmap item 18: the tree-sitter symbol tools are opt-in —
@@ -42,15 +36,9 @@ fn symbols_overview_script() -> Vec<Result<ModelEvent, ModelError>> {
         }))
         .expect("arguments"),
     };
-    vec![Ok(ModelEvent::Completed(ModelResponse {
-        message: AssistantMessage {
-            content: String::new(),
-            reasoning: None,
-            tool_calls: vec![call],
-            stop_reason: StopReason::ToolCalls,
-        },
-        usage: Usage::default(),
-    }))]
+    vec![Ok(ModelEvent::Completed(ModelResponse::from(
+        AssistantMessage::calling("", vec![call]),
+    )))]
 }
 
 fn symbols_fixture(base: &std::path::Path) -> std::path::PathBuf {
@@ -99,9 +87,8 @@ fn overview_content(kinds: &[EventKind]) -> Option<&str> {
 #[tokio::test]
 async fn symbols_tools_are_opt_in_and_serve_overviews() {
     let base = tempfile::tempdir().expect("tempdir");
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = symbols_fixture(base.path());
-    config.db_path = base.path().join("loom.db");
     config.max_turns = 2;
     config.symbols = true;
     let provider = Box::new(FakeProvider::scripted(vec![
@@ -124,9 +111,8 @@ async fn symbols_tools_are_pruned_without_a_served_language() {
     let workspace = base.path().join("ws");
     std::fs::create_dir_all(&workspace).expect("mkdir");
     std::fs::write(workspace.join("main.go"), "package main\n").expect("write");
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = workspace;
-    config.db_path = base.path().join("loom.db");
     config.max_turns = 2;
     config.symbols = true;
     let provider = Box::new(FakeProvider::scripted(vec![
@@ -153,9 +139,8 @@ async fn two_failed_edits_on_one_file_inject_its_symbol_outline() {
         "pub fn target() -> u32 {\n    1\n}\n",
     )
     .expect("write");
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = workspace;
-    config.db_path = base.path().join("loom.db");
     config.max_turns = 5;
     config.symbols = true;
     let provider = Box::new(FakeProvider::scripted(vec![
@@ -186,9 +171,8 @@ async fn two_failed_edits_on_one_file_inject_its_symbol_outline() {
 async fn symbols_tools_stay_out_of_the_default_and_bare_registries() {
     // Default: the call fails as an unknown tool.
     let base = tempfile::tempdir().expect("tempdir");
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = symbols_fixture(base.path());
-    config.db_path = base.path().join("loom.db");
     config.max_turns = 2;
     let provider = Box::new(FakeProvider::scripted(vec![
         symbols_overview_script(),
@@ -203,9 +187,8 @@ async fn symbols_tools_stay_out_of_the_default_and_bare_registries() {
     // Bare arm: even an explicit opt-in is ignored — the arm
     // measures the plain loop.
     let base = tempfile::tempdir().expect("tempdir");
-    let mut config = test_config();
+    let mut config = test_config_in(base.path());
     config.workspace = symbols_fixture(base.path());
-    config.db_path = base.path().join("loom.db");
     config.max_turns = 2;
     config.symbols = true;
     let provider = Box::new(FakeProvider::scripted(vec![

@@ -6,7 +6,6 @@ use super::*;
 use crate::artifact::ArtifactRef;
 use crate::event::{EventEnvelope, EventKind};
 use crate::id::{ArtifactId, SessionId};
-use crate::model::StopReason;
 use crate::session::Session;
 use crate::store::{EventStore, SessionStore};
 use crate::tool::ToolEffects;
@@ -23,12 +22,7 @@ fn call(id: &str, name: &str, args: serde_json::Value) -> ToolCall {
 }
 
 fn assistant(text: &str, calls: Vec<ToolCall>) -> AssistantMessage {
-    AssistantMessage {
-        content: text.to_owned(),
-        reasoning: None,
-        tool_calls: calls,
-        stop_reason: StopReason::ToolCalls,
-    }
+    AssistantMessage::calling(text, calls)
 }
 
 fn ok_result(id: &str, content: &str) -> ToolResult {
