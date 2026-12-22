@@ -2034,8 +2034,12 @@ model tier under them (arXiv 2607.06906).
    (never-worse: an escalated failure reports the *original* error),
    and memory-only (`--no-save`) engines never escalate because a fork
    needs the durable store. Workspace strategy: (a) continue as-is —
-   the fork starts from the stalled transcript; (b)/(c) stay open
-   tails pending the funded A/B. Offline tests: fork-and-escalate end
+   the fork starts from the stalled transcript. (b) and (c) shipped
+   2026-12-22 as `--stall-escalation-workspace session-start` and
+   `before-last-edit`, opt-in: the fork is cut where the files are
+   restored to, the stalled state is a recovery point that a failed
+   retry puts back, and an unprovable restore degrades to (a) with the
+   reason in the notice. Which default is best stays with the funded A/B. Offline tests: fork-and-escalate end
    to end (FakeProvider stall → notice → recovered fork, original
    transcript intact) and default-off (no model wired → original
    `MaxTurns` error, no notice).

@@ -82,7 +82,10 @@ use serde::{Deserialize, Serialize};
 /// liveness window, so a frontend labels the real number. It is not part
 /// of [`RetryPolicySnapshot`] — the policy decides *whether* to retry,
 /// this decides when a silent stream counts as a failure.
-pub const EVENT_SCHEMA_VERSION: u16 = 23;
+/// v24 adds `ContextProgress.prefix_stable`: the loop compares each request
+/// with the one before it, so a frontend no longer infers prompt-cache
+/// stability from token counts (`serde(default)`; older events read `None`).
+pub const EVENT_SCHEMA_VERSION: u16 = 24;
 
 /// Current Unix epoch milliseconds, or `0` before the epoch.
 #[must_use]
@@ -246,6 +249,12 @@ pub enum EventKind {
         census: ContextCensus,
         /// Remaining task-level resource headroom at this point.
         remaining_budget: RemainingBudget,
+        /// Whether this request extends the task's previous one unchanged:
+        /// same tool definitions, and every earlier message still in place,
+        /// so the provider's prefix cache can hold. `None` on a task's first
+        /// request and on events recorded before schema v24.
+        #[serde(default)]
+        prefix_stable: Option<bool>,
     },
     /// A deterministic fast path solved the task with zero model calls
     /// (roadmap item 3): the engine analyzed the instruction, applied

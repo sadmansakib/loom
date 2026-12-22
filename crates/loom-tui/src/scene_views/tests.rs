@@ -283,6 +283,40 @@ fn idle_screen_snapshots_at_three_widths_in_both_glyph_modes() {
     assert_eq!(actual, include_str!("../../tests/snapshots/idle.snap"));
 }
 
+#[test]
+fn idle_facts_come_from_the_config_and_the_command_manifest() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut config = loom_core::EngineConfig::new(
+        "deepseek",
+        "deepseek-flash",
+        workspace.path().to_path_buf(),
+        workspace.path().join("loom.db"),
+    );
+    let facts = IdleFacts::resolve(&config, false);
+    assert_eq!(facts.tool_call_budget, None);
+    assert_eq!(facts.wall_budget, None);
+    assert_eq!(facts.write_permission, "ask · edits on");
+    assert_eq!(facts.shell_permission, "sandboxed");
+
+    config.task_budget = config
+        .task_budget
+        .with_max_tool_calls(40)
+        .with_max_wall_time(Duration::from_secs(90));
+    let manifest = workspace.path().join(".loom/commands.toml");
+    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    for (verdict, shown) in [("ask", "ask"), ("deny", "listed only")] {
+        std::fs::write(&manifest, format!("[policy]\nunknown = \"{verdict}\"\n")).unwrap();
+        let facts = IdleFacts::resolve(&config, true);
+        assert_eq!(facts.tool_call_budget, Some(40));
+        assert_eq!(facts.wall_budget, Some(Duration::from_secs(90)));
+        assert_eq!(facts.write_permission, "allowed");
+        assert_eq!(facts.shell_permission, shown);
+    }
+    std::fs::write(&manifest, "not toml").unwrap();
+    let facts = IdleFacts::resolve(&config, false);
+    assert_eq!(facts.shell_permission, "invalid manifest");
+}
+
 fn idle_options() -> LiveViewOptions<'static> {
     LiveViewOptions {
         workspace: Some("~/work/loom"),

@@ -8,6 +8,7 @@
 //! pre-images) lives in `loom_kernel::workspace`.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use loom_kernel::store::StartCheckpoint;
 
@@ -140,6 +141,33 @@ fn ensure_work_tree(workspace: &Path) -> StartRestoreResult<()> {
         });
     }
     Ok(())
+}
+
+/// The commit `workspace` has checked out.
+pub(crate) fn head_commit(workspace: &Path) -> StartRestoreResult<String> {
+    run_git(workspace, &["rev-parse", "--verify", "HEAD"])
+        .map_err(|error| StartRestoreError::Git(format!("reading HEAD: {error}")))
+}
+
+/// Which of `paths` git ignores. A recovery point cannot hold those.
+pub(crate) fn ignored_files(workspace: &Path, paths: &[String]) -> StartRestoreResult<String> {
+    if paths.is_empty() {
+        return Ok(String::new());
+    }
+    let literal: Vec<String> = paths
+        .iter()
+        .map(|path| format!(":(literal){path}"))
+        .collect();
+    let mut args = vec![
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--",
+    ];
+    args.extend(literal.iter().map(String::as_str));
+    run_git(workspace, &args)
+        .map_err(|error| StartRestoreError::Git(format!("listing ignored files: {error}")))
 }
 
 /// Captures the workspace state for a session-start checkpoint.
@@ -282,6 +310,10 @@ pub struct RecoveryPoint {
 /// tree with a commit, or a git step fails. Every failure happens
 /// before the ref is written, so a partial snapshot is never listed.
 pub fn capture_recovery(workspace: &Path) -> StartRestoreResult<RecoveryPoint> {
+    // The counter keeps captures apart when parallel engines in one
+    // process (best-of-N) take them in the same millisecond.
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
     let canonical = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_owned());
     ensure_work_tree(&canonical)?;
     // Machine-local snapshot data must not ride into the snapshot (or a
@@ -295,8 +327,9 @@ pub fn capture_recovery(workspace: &Path) -> StartRestoreResult<RecoveryPoint> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or_default(|since| since.as_millis());
     let index = std::env::temp_dir().join(format!(
-        "loom-recovery-{}-{timestamp}.index",
-        std::process::id()
+        "loom-recovery-{}-{timestamp}-{}.index",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
     ));
     let index_path = index.to_string_lossy().into_owned();
     let env = [("GIT_INDEX_FILE", index_path.as_str())];

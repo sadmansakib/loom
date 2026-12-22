@@ -71,6 +71,8 @@ pub(super) struct App {
     pub(super) discovery: Option<tokio::task::JoinHandle<Result<PickerState>>>,
     pub(super) active: Option<(Engine, Session)>,
     pub(super) config: EngineConfig,
+    /// Cached for the idle sidebar; see [`App::refresh_idle_facts`].
+    pub(super) idle: scene_views::IdleFacts,
     pub(super) overrides: Option<loom_core::EngineOverrides>,
     pub(super) pending_task: Option<String>,
 }
@@ -127,6 +129,7 @@ impl App {
             event_log: Vec::new(),
             discovery: None,
             active: None,
+            idle: scene_views::IdleFacts::resolve(&config, false),
             config,
             overrides,
             pending_task,
@@ -135,6 +138,16 @@ impl App {
         // including this first load (it delayed first paint).
         refresh_recent(&mut app.recent_bg, &app.config.db_path);
         app
+    }
+
+    /// Re-reads the idle sidebar's permissions after something that can
+    /// change them: a saved writes choice, an approval answer, or a manifest
+    /// edited during a task.
+    pub(super) fn refresh_idle_facts(&mut self) {
+        let session_allow = self
+            .session_allow
+            .load(std::sync::atomic::Ordering::Relaxed);
+        self.idle = scene_views::IdleFacts::resolve(&self.config, session_allow);
     }
 
     /// First paint before any blocking work: discovery as a task for the
@@ -159,6 +172,7 @@ impl App {
                         notice: Some("starting task…"),
                         workspace: Some(&workspace_label(&self.config.workspace)),
                         model: Some(&self.config.model),
+                        idle: self.idle,
                         ..scene_views::LiveViewOptions::default()
                     },
                 );
@@ -281,6 +295,7 @@ impl App {
                         context_selected: self.context_selected,
                         context_command: self.context_command.line(),
                         config: &self.config,
+                        idle: self.idle,
                         session_id: session_label.as_deref(),
                         capabilities: self.picker_state.selected().capabilities,
                         workspace: &workspace_label(&self.config.workspace),

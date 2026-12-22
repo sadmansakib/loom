@@ -541,6 +541,7 @@ fn context_progress_keeps_unbounded_distinct_from_exhausted() {
                 },
                 census,
                 remaining_budget,
+                prefix_stable: Some(false),
             },
         ),
         100,
@@ -553,6 +554,7 @@ fn context_progress_keeps_unbounded_distinct_from_exhausted() {
     assert_eq!(progress.remaining_budget.output_tokens, None);
     assert_eq!(progress.remaining_budget.total_tokens, Some(9));
     assert_eq!(progress.elapsed_at_compile, None);
+    assert_eq!(reducer.cacheable_prefix_stable, Some(false));
     assert_eq!(progress.tool_calls_used, 0);
 }
 

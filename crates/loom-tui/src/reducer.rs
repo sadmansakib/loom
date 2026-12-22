@@ -646,8 +646,9 @@ pub struct Reducer {
     pub expanded: ExpandedDetails,
     /// Tokens in the cacheable request prefix, from the latest compile.
     pub cacheable_prefix_tokens: Option<u64>,
-    /// Whether the prefix matched the previous compile. `None` means the
-    /// event stream does not yet contain a second sample.
+    /// Whether the latest request extended the previous one unchanged, as
+    /// the engine reports it. `None` on a task's first request and for
+    /// events recorded before schema v24.
     pub cacheable_prefix_stable: Option<bool>,
     /// Keyboard cursor over turns and tool calls; presentation state only.
     pub selected: Option<Selection>,
@@ -811,6 +812,7 @@ impl Reducer {
                 context_budget,
                 census,
                 remaining_budget,
+                prefix_stable,
             } => {
                 self.context_progress = Some(ContextProgress {
                     turn: *turn,
@@ -822,15 +824,10 @@ impl Reducer {
                     }),
                     tool_calls_used: self.tool_calls_started,
                 });
-                // TODO: the wire format carries no prefix-stability signal.
-                // stability here means "the same three prefix categories
-                // compiled to the same token count as last request".
                 let prefix = u64::from(census.system_prompt)
                     + u64::from(census.repo_facts)
                     + u64::from(census.tool_specs);
-                self.cacheable_prefix_stable = self
-                    .cacheable_prefix_tokens
-                    .map(|previous| previous == prefix);
+                self.cacheable_prefix_stable = *prefix_stable;
                 self.cacheable_prefix_tokens = Some(prefix);
             }
             EventKind::TaskStarted => {
@@ -1090,9 +1087,6 @@ impl Reducer {
             | EventKind::LoopNudge { .. }
             | EventKind::AwaitingInput { .. }
             | _ => {}
-        }
-        if matches!(&event.kind, EventKind::ContextPruned { .. }) {
-            self.cacheable_prefix_stable = Some(false);
         }
     }
 

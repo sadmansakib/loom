@@ -110,6 +110,7 @@ impl App {
         self.finish_task(&mut events, result, &sink, &view);
         self.reducer.reconcile_session(&session);
         self.active = Some((engine, session));
+        self.refresh_idle_facts();
         self.need_draw = true;
         Ok(Flow::Continue)
     }
@@ -264,6 +265,7 @@ impl App {
                     context_selected: 0,
                     context_command: None,
                     config: &self.config,
+                    idle: self.idle,
                     session_id: Some(view.session_id.as_str()),
                     capabilities: self.picker_state.selected().capabilities,
                     workspace: &view.workspace,

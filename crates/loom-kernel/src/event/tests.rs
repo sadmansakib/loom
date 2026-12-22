@@ -233,6 +233,7 @@ fn context_progress_serializes_budget_census_and_unbounded_resources() {
             },
             census,
             remaining_budget: remaining,
+            prefix_stable: Some(true),
         },
     };
 

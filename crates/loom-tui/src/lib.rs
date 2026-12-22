@@ -111,6 +111,8 @@ pub struct TuiCapabilities {
     pub scout: Option<(String, String)>,
     /// Stronger model for the max-turns escalation fork.
     pub stall_escalation_model: Option<String>,
+    /// Files that fork starts from.
+    pub stall_escalation_workspace: loom_core::EscalationWorkspace,
 }
 
 impl TuiCapabilities {
@@ -140,6 +142,7 @@ impl TuiCapabilities {
         }
         if self.stall_escalation_model.is_some() {
             config.stall_escalation_model = self.stall_escalation_model;
+            config.stall_escalation_workspace = self.stall_escalation_workspace;
         }
     }
 }

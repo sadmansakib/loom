@@ -3,6 +3,17 @@
 All notable changes to Loom. Format loosely follows Keep a Changelog; this
 project versions by iteration, not semver.
 
+## 2026-12 — Idle sidebar, prompt-cache signal, escalation workspace
+
+- The TUI's idle sidebar shows the real task budgets, writes choice, and
+  command policy instead of fixed samples. Shell reads `sandboxed` under
+  the default policy, which never asked.
+- Event schema v24: `ContextProgress.prefix_stable` reports whether a
+  request extends the previous one unchanged. The sidebar's cache line
+  used to infer this from token counts and missed rewritten history.
+- `--stall-escalation-workspace` (`LOOM_STALL_ESCALATION_WORKSPACE`):
+  `continue` (default), `session-start`, or `before-last-edit`.
+
 ## 2026-11 — MCP: post-job unload meta-tool
 
 - `feat(mcp)`: `mcp_unload_tools` completes the deferral trio — search,

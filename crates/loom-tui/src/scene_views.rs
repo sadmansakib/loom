@@ -94,13 +94,9 @@ pub fn draw(frame: &mut Frame<'_>, scene: Scene) {
 }
 
 /// Defaults and permissions shown on the idle sidebar. The TUI does not
-/// invent these: the app loop fills what the engine config exposes, and the
-/// rest comes from the resolved policy.
-///
-/// TODO(loom-cli): fill the tool permission modes from the resolved trust /
-/// approval policy once `EngineConfig` exposes it. Until then they default to
-/// the effective TUI behaviour: reads allowed, writes and shell ask.
-#[derive(Debug, Clone, Copy)]
+/// invent these: [`IdleFacts::resolve`] reads the engine config, the saved
+/// writes choice, and the workspace's command policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdleFacts {
     pub tool_call_budget: Option<u32>,
     pub wall_budget: Option<Duration>,
@@ -109,6 +105,42 @@ pub struct IdleFacts {
     pub shell_permission: &'static str,
 }
 
+impl IdleFacts {
+    /// The budgets and permissions the next task will run with.
+    ///
+    /// `session_allow` is the operator's `a` answer for this TUI run. Reads
+    /// the trust store and the command manifest, so callers cache the result
+    /// instead of resolving per frame.
+    pub(crate) fn resolve(config: &loom_core::EngineConfig, session_allow: bool) -> Self {
+        use loom_core::tools::policy::{CommandPolicy, PolicyVerdict};
+        let writes_allowed =
+            session_allow || loom_core::tools::trust::writes_allowed(&config.workspace);
+        Self {
+            tool_call_budget: config.task_budget.max_tool_calls,
+            wall_budget: config.task_budget.max_wall_time,
+            // `edit_file` has no approval gate; only `write_file` asks.
+            write_permission: if writes_allowed {
+                "allowed"
+            } else {
+                "ask · edits on"
+            },
+            // The verdict for programs the manifest has no rule for; ruled
+            // programs always run and denied ones never do.
+            shell_permission: match CommandPolicy::from_manifest(&config.workspace)
+                .map(|policy| policy.unknown_verdict())
+            {
+                Ok(PolicyVerdict::Allow) => "sandboxed",
+                Ok(PolicyVerdict::Ask) => "ask",
+                Ok(PolicyVerdict::Deny) => "listed only",
+                Ok(_) => "manifest policy",
+                Err(_) => "invalid manifest",
+            },
+            ..Self::default()
+        }
+    }
+}
+
+/// The wireframe's sample values.
 impl Default for IdleFacts {
     fn default() -> Self {
         Self {

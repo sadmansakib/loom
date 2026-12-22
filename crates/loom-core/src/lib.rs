@@ -56,7 +56,8 @@ pub use loom_tools as tools;
 // through the `engine` alias; module-scoped APIs stay behind the aliases
 // (`loom_core::kernel::…`, `loom_core::engine::auth::…`).
 pub use loom_engine::{
-    Engine, EngineConfig, EngineError, EngineOverrides, ReasoningEffort, ScoutConfig,
+    Engine, EngineConfig, EngineError, EngineOverrides, EscalationWorkspace, ReasoningEffort,
+    ScoutConfig,
 };
 
 // The stable frontend surface: the control and observation types every

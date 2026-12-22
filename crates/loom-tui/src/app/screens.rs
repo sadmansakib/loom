@@ -172,6 +172,7 @@ impl App {
                     }
                     None => {}
                 }
+                self.refresh_idle_facts();
                 true
             }
             Some(tools_screen::ToolsAction::Retry) => {

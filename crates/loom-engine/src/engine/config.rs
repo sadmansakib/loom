@@ -53,6 +53,29 @@ pub(crate) fn reasoning_schedule_from_env() -> ReasoningSchedule {
         }
     }
 }
+
+/// Which workspace state a stalled task's escalation retry starts from
+/// ([`EngineConfig::stall_escalation_model`]).
+///
+/// The two restoring modes also cut the fork's transcript at the same
+/// point, so the retry never reads about edits that are no longer there.
+/// Both need a git work tree: the stalled state is saved as a recovery
+/// point first, and put back if the retry fails. When a restore is not
+/// provably safe the retry runs on the workspace as it stands and the
+/// `escalation` notice says why.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EscalationWorkspace {
+    /// Keep the files and transcript the stalled attempt left.
+    #[default]
+    Continue,
+    /// Reset to the clean commit the session started from. Only for a
+    /// session's first task, and only while HEAD has not moved: anything
+    /// else would discard work the stalled task did not do.
+    SessionStart,
+    /// Undo the last turn that edited files, from its recorded pre-images.
+    BeforeLastEdit,
+}
+
 /// Everything a frontend must decide before [`crate::engine::Engine::open`].
 ///
 /// `workspace` is canonicalized by the engine; the rest maps one-to-one to the
@@ -158,6 +181,8 @@ pub struct EngineConfig {
     /// original session is untouched, and an escalated failure still
     /// reports the original error.
     pub stall_escalation_model: Option<String>,
+    /// Where that retry starts from; ignored without a model.
+    pub stall_escalation_workspace: EscalationWorkspace,
     /// Background commands (roadmap item 13): opt-in interactive-mode
     /// lever. When true the registry grows `run_background` and
     /// `command_status`, long commands run detached instead of blocking
@@ -287,6 +312,7 @@ impl EngineConfig {
             scout: None,
             routing: None,
             stall_escalation_model: None,
+            stall_escalation_workspace: EscalationWorkspace::default(),
             background_commands: false,
             symbols: false,
             git: false,

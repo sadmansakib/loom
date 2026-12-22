@@ -24,6 +24,7 @@ pub fn run(args: &TuiArgs) -> anyhow::Result<()> {
         max_wall_time: args.max_wall_time.map(std::time::Duration::from_secs),
         scout: args.scout.clone().zip(args.scout_model.clone()),
         stall_escalation_model: args.stall_escalation_model.clone(),
+        stall_escalation_workspace: args.stall_escalation_workspace.map_or_default(Into::into),
     };
     loom_tui::run_with_options(None, None, None, None, None, None, capabilities)
 }

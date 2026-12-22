@@ -1077,6 +1077,18 @@ async fn tool_round_trip_executes_and_commits_one_turn_per_model_response() {
             .iter()
             .any(|kind| matches!(kind, EventKind::ToolCompleted { name, .. } if name == "echo"))
     );
+    // Nothing to compare on the first request; the second only appends.
+    let stability: Vec<Option<bool>> = kinds
+        .iter()
+        .filter_map(|kind| {
+            if let EventKind::ContextProgress { prefix_stable, .. } = kind {
+                Some(*prefix_stable)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(stability, [None, Some(true)]);
     assert!(matches!(kinds.last().unwrap(), EventKind::TaskCompleted));
 }
 

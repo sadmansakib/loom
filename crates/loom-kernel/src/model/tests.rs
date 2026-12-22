@@ -306,3 +306,31 @@ fn completed_event_carries_authoritative_response() {
     };
     assert_eq!(back.usage.input_tokens, 10);
 }
+
+#[test]
+fn a_request_extends_another_only_when_the_whole_prefix_is_intact() {
+    let user = |text: &str| Message::User {
+        text: text.to_owned(),
+    };
+    let first = ModelRequest::new("m", vec![user("a"), user("b")]);
+    let grown = ModelRequest::new("m", vec![user("a"), user("b"), user("c")]);
+    assert!(grown.extends(&first));
+    assert!(
+        !first.extends(&grown),
+        "a dropped message breaks the prefix"
+    );
+
+    // Same length as `b`, so a token count could not tell them apart.
+    let rewritten = ModelRequest::new("m", vec![user("a"), user("x"), user("c")]);
+    assert!(!rewritten.extends(&first));
+
+    let retooled = ModelRequest {
+        tools: vec![ToolSpec {
+            name: "t".to_owned(),
+            description: String::new(),
+            parameters: serde_json::json!({}),
+        }],
+        ..grown
+    };
+    assert!(!retooled.extends(&first));
+}

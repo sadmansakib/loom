@@ -498,6 +498,7 @@ impl Engine {
             routing_easy,
             routing_hard,
             stall_escalation,
+            stall_escalation_workspace: config.stall_escalation_workspace,
             db_path,
             workspace,
             policy,

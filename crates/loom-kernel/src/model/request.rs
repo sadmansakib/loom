@@ -157,6 +157,16 @@ impl ModelRequest {
             session_id: None,
         }
     }
+
+    /// Whether this request starts with everything `earlier` sent — the
+    /// same tools and the same leading messages — so a provider's prefix
+    /// cache of `earlier` still applies.
+    #[must_use]
+    pub fn extends(&self, earlier: &Self) -> bool {
+        self.model == earlier.model
+            && self.tools == earlier.tools
+            && self.messages.starts_with(&earlier.messages)
+    }
 }
 
 /// Provider-agnostic intent for server-side clearing of stale tool

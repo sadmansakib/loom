@@ -100,6 +100,7 @@ fn fake_engine(provider: FakeProvider) -> Engine {
         routing_easy: None,
         background: None,
         stall_escalation: None,
+        stall_escalation_workspace: EscalationWorkspace::default(),
         db_path: None,
         lsp_servers: Vec::new(),
         routing_hard: None,
