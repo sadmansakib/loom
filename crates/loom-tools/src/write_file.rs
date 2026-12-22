@@ -14,6 +14,7 @@ use serde_json::Value;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use crate::approval::{APPROVAL_TIMEOUT, WriteApproval, WriteProposal, resolve_approval};
 use crate::confinement::{resolve_within, workspace_relative};
 use crate::policy::CommandPolicy;
 
@@ -31,27 +32,9 @@ pub struct WriteFileTool {
     /// historical auto-allow.
     policy: CommandPolicy,
     /// Operator approval for a write before it touches disk. `None`
-    /// fails closed: a write with no frontend to ask is refused.
+    /// writes unattended.
     approval: Option<WriteApproval>,
 }
-
-/// The operator's answer to one write approval.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WriteDecision {
-    /// Write the proposed content as-is.
-    Allow,
-    /// Refuse the write.
-    Decline,
-    /// Write this edited content instead of the proposed one.
-    Edit(String),
-}
-
-/// Asks the operator to approve one write. The frontend returns a
-/// [`WriteDecision`]; "never ask again" is recorded in the trust store
-/// by the frontend before it returns `Allow`.
-pub type WriteApproval = std::sync::Arc<
-    dyn Fn(String, String) -> futures::future::BoxFuture<'static, WriteDecision> + Send + Sync,
->;
 
 impl std::fmt::Debug for WriteFileTool {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -129,6 +112,10 @@ impl Tool for WriteFileTool {
         self.approval.is_some()
     }
 
+    fn timeout(&self) -> Option<std::time::Duration> {
+        self.approval.is_some().then_some(APPROVAL_TIMEOUT)
+    }
+
     fn call<'a>(
         &'a self,
         input: Value,
@@ -146,14 +133,13 @@ impl Tool for WriteFileTool {
             let relative = workspace_relative(&ctx.workspace_root, &path);
             let mut content = input.content;
             if let Some(approval) = &self.approval {
-                match approval(relative.clone(), content.clone()).await {
-                    WriteDecision::Allow => {}
-                    WriteDecision::Edit(edited) => content = edited,
-                    WriteDecision::Decline => {
-                        return Err(ToolError::Declined(format!(
-                            "write to \"{relative}\" was declined by the operator"
-                        )));
-                    }
+                let proposal = WriteProposal {
+                    path: relative.clone(),
+                    content: content.clone(),
+                    ..WriteProposal::default()
+                };
+                if let Some(edited) = resolve_approval(approval, "write", proposal).await? {
+                    content = edited;
                 }
             }
             let scope = input.verify;

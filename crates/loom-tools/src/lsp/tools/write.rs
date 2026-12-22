@@ -69,6 +69,14 @@ impl Tool for LspRenameTool {
         false
     }
 
+    fn requires_approval(&self, _input: &serde_json::Value) -> bool {
+        self.inner.approval.is_some()
+    }
+
+    fn timeout(&self) -> Option<std::time::Duration> {
+        self.inner.write_timeout()
+    }
+
     fn call(
         &self,
         input: serde_json::Value,
@@ -122,12 +130,9 @@ impl Tool for LspRenameTool {
                 )));
             };
             let ops = edit_op_count(&edit);
-            let effects =
-                crate::lsp::apply::apply_workspace_edit(&server, &edit, ctx.artifacts.as_ref())
-                    .await
-                    .map_err(ToolError::Execution)?;
+            let (effects, note) = inner.apply(&ctx, &server, &edit).await?;
             Ok(ToolOutput::new(format!(
-                "[lsp:{}]\nrenamed symbol to {} across {ops} document change(s)",
+                "[lsp:{}]\nrenamed symbol to {} across {ops} document change(s){note}",
                 server.name, input.new_name
             ))
             .with_effects(effects))
@@ -174,6 +179,14 @@ impl Tool for LspFormatTool {
 
     fn is_read_only(&self) -> bool {
         false
+    }
+
+    fn requires_approval(&self, _input: &serde_json::Value) -> bool {
+        self.inner.approval.is_some()
+    }
+
+    fn timeout(&self) -> Option<std::time::Duration> {
+        self.inner.write_timeout()
     }
 
     fn call(
@@ -236,14 +249,12 @@ impl Tool for LspFormatTool {
                 ])),
                 ..Default::default()
             };
-            let effects =
-                crate::lsp::apply::apply_workspace_edit(&server, &edit, ctx.artifacts.as_ref())
-                    .await
-                    .map_err(ToolError::Execution)?;
-            Ok(
-                ToolOutput::new(format!("[lsp:{}]\nformatted {}", server.name, input.path))
-                    .with_effects(effects),
-            )
+            let (effects, note) = inner.apply(&ctx, &server, &edit).await?;
+            Ok(ToolOutput::new(format!(
+                "[lsp:{}]\nformatted {}{note}",
+                server.name, input.path
+            ))
+            .with_effects(effects))
         })
     }
 }

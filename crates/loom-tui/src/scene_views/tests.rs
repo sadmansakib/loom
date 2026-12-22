@@ -295,7 +295,7 @@ fn idle_facts_come_from_the_config_and_the_command_manifest() {
     let facts = IdleFacts::resolve(&config, false);
     assert_eq!(facts.tool_call_budget, None);
     assert_eq!(facts.wall_budget, None);
-    assert_eq!(facts.write_permission, "ask · edits on");
+    assert_eq!(facts.write_permission, "ask");
     assert_eq!(facts.shell_permission, "sandboxed");
 
     config.task_budget = config

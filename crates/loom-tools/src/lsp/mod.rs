@@ -25,6 +25,7 @@ pub use manifest::{
 };
 pub(crate) use tools::edit_op_count;
 
+use crate::approval::WriteApproval;
 use tools::LspInner;
 
 /// What attaching LSP servers yields for the engine.
@@ -78,7 +79,10 @@ fn no_servers() -> LspAttachment {
 /// Fail-closed on an invalid manifest (no servers, recorded error);
 /// individual spawn/handshake failures warn and skip — LSP is an
 /// accelerator, never a hard dependency.
-pub async fn attach_lsp(workspace: &Path) -> LspAttachment {
+///
+/// `approval` is asked before `lsp_rename` or `lsp_format` writes; `None`
+/// lets them write unattended.
+pub async fn attach_lsp(workspace: &Path, approval: Option<WriteApproval>) -> LspAttachment {
     let manifest = match manifest_for(workspace) {
         Ok(Some(m)) => m,
         Ok(None) => LspManifest::default(),
@@ -125,6 +129,7 @@ pub async fn attach_lsp(workspace: &Path) -> LspAttachment {
     let menu = render_menu(&servers);
     let inner = Arc::new(LspInner {
         servers: servers.clone(),
+        approval,
     });
     LspAttachment {
         tools: tools::lsp_tools(inner),

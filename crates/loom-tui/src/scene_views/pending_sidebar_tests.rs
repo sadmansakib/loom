@@ -5,6 +5,7 @@ use crate::picker::ModelPricing;
 use crate::reducer::Reducer;
 use crate::scene_views::{LiveViewOptions, draw_live};
 use crate::theme;
+use loom_core::tools::WriteProposal;
 use ratatui::{Terminal, backend::TestBackend};
 use std::env;
 use std::time::Duration;
@@ -14,8 +15,11 @@ use tokio::sync::oneshot;
 fn pending_section_lists_the_open_write_request() {
     let (reply, _rx) = oneshot::channel();
     let request = Request::Write {
-        path: "notes.md".to_owned(),
-        content: "hello".to_owned(),
+        proposal: WriteProposal {
+            path: "notes.md".to_owned(),
+            content: "hello".to_owned(),
+            ..WriteProposal::default()
+        },
         reply,
     };
     let reducer = crate::reducer::Reducer::default();
@@ -99,8 +103,11 @@ fn blocked_write_row_reads_awaiting_not_running() {
     );
     let (reply, _rx) = oneshot::channel();
     let request = Request::Write {
-        path: "notes.md".to_owned(),
-        content: "hello".to_owned(),
+        proposal: WriteProposal {
+            path: "notes.md".to_owned(),
+            content: "hello".to_owned(),
+            ..WriteProposal::default()
+        },
         reply,
     };
     let options = LiveViewOptions {

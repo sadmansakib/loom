@@ -207,3 +207,45 @@ async fn symbols_tools_stay_out_of_the_default_and_bare_registries() {
         "the bare arm must never expose symbols_overview"
     );
 }
+
+/// `replace_symbol` is registered apart from the built-ins, so its gate
+/// is wired apart too: a declined change must not reach the file.
+#[tokio::test]
+async fn a_write_approval_gates_replace_symbol() {
+    use loom_kernel::transcript::{ToolArguments, ToolCall, ToolCallId};
+    let base = tempfile::tempdir().expect("tempdir");
+    let workspace = symbols_fixture(base.path());
+    let before = std::fs::read_to_string(workspace.join("lib.rs")).expect("read");
+    let call = ToolCall {
+        id: ToolCallId::try_from("call-replace".to_owned()).unwrap(),
+        name: "replace_symbol".to_owned(),
+        arguments: ToolArguments::try_from(serde_json::json!({
+            "path": "lib.rs",
+            "name_path": "Config/new",
+            "body": "fn new() -> Self { todo!() }",
+        }))
+        .expect("arguments"),
+    };
+    let script = vec![Ok(ModelEvent::Completed(ModelResponse::from(
+        AssistantMessage::calling("", vec![call]),
+    )))];
+    let config = EngineConfig {
+        symbols: true,
+        max_turns: 2,
+        workspace: workspace.clone(),
+        ..test_config_in(base.path())
+    };
+    let overrides = replay(vec![script, FakeProvider::end_turn_script("done")])
+        .with_write_approval(Arc::new(|_| {
+            Box::pin(async { loom_tools::WriteDecision::Decline })
+        }));
+    let kinds = run_symbols_task(config, overrides).await;
+    assert!(
+        kinds
+            .iter()
+            .any(|kind| matches!(kind, EventKind::ApprovalDecided { allowed: false, .. })),
+        "{kinds:?}"
+    );
+    let after = std::fs::read_to_string(workspace.join("lib.rs")).expect("read");
+    assert_eq!(after, before);
+}

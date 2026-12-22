@@ -8,6 +8,18 @@ project versions by iteration, not semver.
 - The TUI's idle sidebar shows the real task budgets, writes choice, and
   command policy instead of fixed samples. Shell reads `sandboxed` under
   the default policy, which never asked.
+- In the TUI `edit_file`, `replace_all`, `replace_symbol`, `lsp_rename`,
+  and `lsp_format` ask for approval like `write_file`, and the same `a`
+  answer and saved choice cover them all. The prompt shows the lines the
+  edit removes and adds, and the files it creates, moves, or deletes.
+  Declining one file of an `edit_file` batch writes none of it;
+  `replace_all` asks once for the whole sweep; `replace_symbol` asks
+  before each change. An edit is refused if its file changed while the
+  prompt was open. `/tools` now lists `replace_all`.
+  Waiting for an answer no longer times out after 120 s but after 600 s,
+  and a prompt closes when its call is gone.
+- Language-server edits refuse `.git`, `.loom`, and `.cargo` at the
+  workspace root, like every other edit tool.
 - Event schema v24: `ContextProgress.prefix_stable` reports whether a
   request extends the previous one unchanged. The sidebar's cache line
   used to infer this from token counts and missed rewritten history.

@@ -28,7 +28,7 @@ pub(crate) enum Class {
 }
 
 /// The built-in registry `build_registry` installs. Keep in sync.
-pub(crate) const BUILT_IN: [(&str, Class); 9] = [
+pub(crate) const BUILT_IN: [(&str, Class); 10] = [
     ("read_file", Class::Read),
     ("list_dir", Class::Read),
     ("search", Class::Read),
@@ -36,6 +36,7 @@ pub(crate) const BUILT_IN: [(&str, Class); 9] = [
     ("todo", Class::Read),
     ("write_file", Class::Write),
     ("edit_file", Class::Write),
+    ("replace_all", Class::Write),
     ("run_command", Class::Shell),
     ("verify", Class::Shell),
 ];

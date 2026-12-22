@@ -19,10 +19,12 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use loom_kernel::tool::{Tool, ToolContext};
 use loom_tools::lsp::{LspAttachment, attach_lsp};
+use loom_tools::{WriteApproval, WriteDecision, WriteProposal};
 use tokio_util::sync::CancellationToken;
 
 // ---------------------------------------------------------------- mock
@@ -456,7 +458,9 @@ fn mock_server_loop() -> ! {
                 // paths through loom's write machinery.
                 let lib = file_uri(&format!("{}/src/lib.rs", ws_root()));
                 let from = file_uri(&format!("{}/src/third.rs", ws_root()));
-                let to = file_uri(&format!("{}/src/third_renamed.rs", ws_root()));
+                let target = std::env::var("LOOM_LSP_MOVE_TO")
+                    .unwrap_or_else(|_| "src/third_renamed.rs".to_owned());
+                let to = file_uri(&format!("{}/{target}", ws_root()));
                 let new_name = nested(&msg, &["params", "newName"])
                     .and_then(|n| n.as_str())
                     .unwrap_or("mean")
@@ -572,7 +576,7 @@ fn build_runtime() -> tokio::runtime::Runtime {
 
 fn attach(dir: &Path) -> LspAttachment {
     let rt = build_runtime();
-    rt.block_on(attach_lsp(dir))
+    rt.block_on(attach_lsp(dir, None))
 }
 
 fn context(dir: &Path) -> ToolContext {
@@ -656,7 +660,7 @@ fn manifest_only_server_owns_its_suffix() {
     std::fs::write(dir.join("src/thing.mojo"), LIB_RS).unwrap();
     write_manifest(&dir, "mojo_lsp", &[], "suffixes = [\".mojo\"]\n");
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     assert_eq!(attachment.servers.len(), 1, "menu: {:?}", attachment.menu);
     assert_eq!(attachment.servers[0].name, "mojo_lsp");
     let tool = find_tool(&attachment.tools, "lsp_definition");
@@ -675,7 +679,7 @@ fn content_modified_is_retried() {
     let dir = workspace("content-modified");
     manifest(&dir, &[("LOOM_LSP_CONTENT_MODIFIED_ONCE", "1")]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_definition");
     let out = rt
         .block_on(tool.call(
@@ -692,7 +696,7 @@ fn empty_definition_is_retried_while_warming() {
     let dir = workspace("warming");
     manifest(&dir, &[("LOOM_LSP_EMPTY_FIRST_DEFINITION", "1")]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_definition");
     let out = rt
         .block_on(tool.call(
@@ -741,7 +745,7 @@ fn definition_via_symbol_and_utf16_echo() {
     let dir = workspace("definition");
     manifest(&dir, &[]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_definition");
     let ctx = context(&dir);
 
@@ -779,7 +783,7 @@ fn references_render_two_locations() {
     let dir = workspace("references");
     manifest(&dir, &[]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_references");
     let ctx = context(&dir);
     let out = rt
@@ -799,7 +803,7 @@ fn symbols_outline_nested() {
     let dir = workspace("symbols");
     manifest(&dir, &[]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_symbols");
     let ctx = context(&dir);
     let out = rt
@@ -815,7 +819,7 @@ fn workspace_symbols_flat_response() {
     let dir = workspace("workspace-symbols");
     manifest(&dir, &[]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_workspace_symbols");
     let ctx = context(&dir);
     let out = rt
@@ -831,7 +835,7 @@ fn hover_renders_markup() {
     let dir = workspace("hover");
     manifest(&dir, &[]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_hover");
     let ctx = context(&dir);
     let out = rt
@@ -853,7 +857,7 @@ fn diagnostics_pull_preferred() {
     let dir = workspace("diagnostics-pull");
     manifest(&dir, &[]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_diagnostics");
     let ctx = context(&dir);
     let out = rt
@@ -873,7 +877,7 @@ fn diagnostics_fall_back_to_pushed_cache() {
     let dir = workspace("diagnostics-push");
     manifest(&dir, &[("LOOM_LSP_NO_PULL", "1")]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_diagnostics");
     let ctx = context(&dir);
     let out = rt
@@ -892,7 +896,7 @@ fn unowned_suffix_is_rejected_with_guidance() {
     let dir = workspace("unowned");
     manifest(&dir, &[]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_definition");
     let ctx = context(&dir);
     let err = rt
@@ -918,7 +922,7 @@ fn recent_changes_sync_does_not_break_queries() {
     let dir = workspace("sync");
     manifest(&dir, &[]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_definition");
     let ctx = context(&dir);
     // Simulate loom's change feed: lib.rs was rewritten (the mock
@@ -942,7 +946,7 @@ fn rename_applies_edits_and_moves_files() {
     let dir = workspace("rename");
     manifest(&dir, &[]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_rename");
     let ctx = context(&dir);
     let out = rt
@@ -972,7 +976,7 @@ fn rename_without_capability_errors() {
     let dir = workspace("rename-unsupported");
     manifest(&dir, &[("LOOM_LSP_NO_RENAME", "1")]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_rename");
     let ctx = context(&dir);
     let err = rt
@@ -996,7 +1000,7 @@ fn format_trims_trailing_whitespace() {
     let dir = workspace("format");
     manifest(&dir, &[]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_format");
     let ctx = context(&dir);
     let out = rt
@@ -1013,6 +1017,155 @@ fn format_trims_trailing_whitespace() {
 }
 
 #[test]
+fn a_server_cannot_move_a_file_into_control_state() {
+    for target in [
+        ".git/hooks/pre-commit",
+        ".loom/commands.toml",
+        ".CARGO/config.toml",
+    ] {
+        let dir = workspace("rename-control-state");
+        manifest(&dir, &[("LOOM_LSP_MOVE_TO", target)]);
+        let rt = build_runtime();
+        let attachment = rt.block_on(attach_lsp(&dir, None));
+        let tool = find_tool(&attachment.tools, "lsp_rename");
+        let args =
+            serde_json::json!({"path": "src/lib.rs", "symbol": "median", "new_name": "mean"});
+        let err = rt
+            .block_on(tool.call(args, &context(&dir)))
+            .expect_err("control state is off limits")
+            .to_string();
+        assert!(err.contains("control state"), "{target}: {err}");
+        assert!(!dir.join(target).exists(), "{target}");
+        // The batch is refused whole: its ordinary edit does not land either.
+        let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+        assert_eq!(lib, LIB_RS, "{target}");
+        assert!(dir.join("src/third.rs").is_file(), "{target}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_format_of_control_state_is_refused_without_asking() {
+    let dir = workspace("format-control-state");
+    let path = dir.join(".loom/build.rs");
+    std::fs::create_dir_all(dir.join(".loom")).unwrap();
+    std::fs::write(&path, "fn third() {}   \n").unwrap();
+    let args = serde_json::json!({"path": ".loom/build.rs"});
+    let (result, asked) = call_gated(&dir, "lsp_format", args, || WriteDecision::Allow);
+    let err = result.expect_err("control state is off limits").to_string();
+    assert!(err.contains("control state"), "{err}");
+    assert_eq!(asked, []);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text, "fn third() {}   \n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Runs one LSP tool behind an approval hook that answers `decide`.
+/// Returns the result and what the operator was asked.
+fn call_gated(
+    dir: &Path,
+    tool: &str,
+    args: serde_json::Value,
+    decide: impl Fn() -> WriteDecision + Send + Sync + 'static,
+) -> (
+    Result<loom_kernel::tool::ToolOutput, loom_kernel::tool::ToolError>,
+    Vec<WriteProposal>,
+) {
+    manifest(dir, &[]);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&asked);
+    let approval: WriteApproval = Arc::new(move |proposal| {
+        log.lock().unwrap().push(proposal);
+        let decision = decide();
+        Box::pin(async move { decision })
+    });
+    let rt = build_runtime();
+    let attachment = rt.block_on(attach_lsp(dir, Some(approval)));
+    let tool = find_tool(&attachment.tools, tool);
+    assert!(tool.requires_approval(&args));
+    let result = rt.block_on(tool.call(args, &context(dir)));
+    let asked = asked.lock().unwrap().clone();
+    (result, asked)
+}
+
+#[test]
+fn a_declined_rename_shows_the_edit_and_the_move_and_does_neither() {
+    let dir = workspace("rename-declined");
+    let args = serde_json::json!({"path": "src/lib.rs", "symbol": "median", "new_name": "mean"});
+    let (result, asked) = call_gated(&dir, "lsp_rename", args, || WriteDecision::Decline);
+    let err = result.expect_err("declined");
+    assert!(
+        matches!(err, loom_kernel::tool::ToolError::Declined(_)),
+        "{err}"
+    );
+    assert_eq!(
+        asked,
+        [WriteProposal {
+            path: "src/lib.rs".to_owned(),
+            replacements: vec![(
+                "pub fn median(values: &[i64]) -> i64 {".to_owned(),
+                "pub fn mean(values: &[i64]) -> i64 {".to_owned(),
+            )],
+            other_files: vec!["src/third.rs".to_owned()],
+            file_operations: vec!["move src/third.rs → src/third_renamed.rs".to_owned()],
+            ..WriteProposal::default()
+        }]
+    );
+    let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+    assert_eq!(lib, LIB_RS);
+    assert!(dir.join("src/third.rs").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_approved_rename_lands_like_an_ungated_one() {
+    let dir = workspace("rename-approved");
+    let args = serde_json::json!({"path": "src/lib.rs", "symbol": "median", "new_name": "mean"});
+    let (result, _) = call_gated(&dir, "lsp_rename", args, || WriteDecision::Allow);
+    result.expect("allowed");
+    let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+    assert!(lib.contains("pub fn mean("), "{lib}");
+    assert!(dir.join("src/third_renamed.rs").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_format_takes_the_operator_text_and_says_so() {
+    let dir = workspace("format-edited");
+    let args = serde_json::json!({"path": "src/third.rs"});
+    let (result, asked) = call_gated(&dir, "lsp_format", args, || {
+        WriteDecision::Edit("fn mine() {}\n".to_owned())
+    });
+    let output = result.expect("edited");
+    assert!(
+        output.content.contains("the operator changed the edit"),
+        "{}",
+        output.content
+    );
+    assert_eq!(asked[0].content, "fn third() {}\n");
+    let third = std::fs::read_to_string(dir.join("src/third.rs")).unwrap();
+    assert_eq!(third, "fn mine() {}\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_format_approved_after_the_file_changed_is_refused() {
+    let dir = workspace("format-stale");
+    let path = dir.join("src/third.rs");
+    let changed = path.clone();
+    let args = serde_json::json!({"path": "src/third.rs"});
+    let (result, _) = call_gated(&dir, "lsp_format", args, move || {
+        std::fs::write(&changed, "changed by the operator\n").unwrap();
+        WriteDecision::Allow
+    });
+    let err = result.expect_err("stale").to_string();
+    assert!(err.contains("changed while"), "{err}");
+    let third = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(third, "changed by the operator\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn settings_reach_workspace_configuration() {
     let dir = workspace("settings");
     manifest_with(
@@ -1021,7 +1174,7 @@ fn settings_reach_workspace_configuration() {
         "settings = { rust_probe_value = \"probe-77\" }\n",
     );
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_diagnostics");
     let ctx = context(&dir);
     let out = rt
@@ -1040,7 +1193,7 @@ fn call_hierarchy_incoming_renders_callers() {
     let dir = workspace("callh-in");
     manifest(&dir, &[]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_call_hierarchy");
     let ctx = context(&dir);
     let out = rt
@@ -1065,7 +1218,7 @@ fn call_hierarchy_outgoing_renders_callees() {
     let dir = workspace("callh-out");
     manifest(&dir, &[]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_call_hierarchy");
     let ctx = context(&dir);
     let out = rt
@@ -1090,7 +1243,7 @@ fn call_hierarchy_without_capability_errors() {
     let dir = workspace("callh-unsupported");
     manifest(&dir, &[("LOOM_LSP_NO_CALLHIERARCHY", "1")]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let tool = find_tool(&attachment.tools, "lsp_call_hierarchy");
     let ctx = context(&dir);
     let err = rt
@@ -1129,7 +1282,7 @@ fn fast_path_rename_falls_back_to_lsp_on_collision() {
     std::fs::write(dir.join("src/other.rs"), "// the mean string collides\n").unwrap();
     manifest(&dir, &[]);
     let rt = build_runtime();
-    let attachment = rt.block_on(attach_lsp(&dir));
+    let attachment = rt.block_on(attach_lsp(&dir, None));
     let policy = loom_tools::CommandPolicy::cargo_only();
 
     // Without servers the same attempt stays a collision decline.

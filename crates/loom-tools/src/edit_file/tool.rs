@@ -12,8 +12,13 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::approval::{
+    APPROVAL_TIMEOUT, WriteApproval, WriteProposal, blocking, ensure_unchanged, operator_edit_note,
+    resolve_approval,
+};
 use crate::budget::ToolBudgets;
 use crate::confinement::resolve_within;
+use crate::confinement::workspace_relative;
 use crate::policy::CommandPolicy;
 
 use super::echo::{edit_detail, render_echo};
@@ -40,7 +45,7 @@ struct EditSpec {
 /// Replaces unique exact-string matches in existing UTF-8 files,
 /// confined to the workspace root.
 /// Applies precise string replacements and echoes the edited regions.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct EditFileTool {
     /// Output budgets (item 20.2): the echo shape (context lines and
     /// byte cap) is this tool's "edit format" knob. `Default` keeps
@@ -53,6 +58,22 @@ pub struct EditFileTool {
     /// Workspace command policy consulted by the fused-verify path
     /// (item 2.6); see [`WriteFileTool::policy`].
     policy: CommandPolicy,
+    /// Operator approval for each edited file before anything touches
+    /// disk. `None` edits unattended.
+    approval: Option<WriteApproval>,
+}
+
+impl std::fmt::Debug for EditFileTool {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `dyn Fn` has no `Debug`; report only whether a gate is attached.
+        formatter
+            .debug_struct("EditFileTool")
+            .field("budgets", &self.budgets)
+            .field("autofix", &self.autofix)
+            .field("policy", &self.policy)
+            .field("approval", &self.approval.is_some())
+            .finish()
+    }
 }
 
 impl EditFileTool {
@@ -75,6 +96,13 @@ impl EditFileTool {
     #[must_use]
     pub fn with_policy(mut self, policy: CommandPolicy) -> Self {
         self.policy = policy;
+        self
+    }
+
+    /// Attaches the operator approval gate for edits.
+    #[must_use]
+    pub fn with_approval(mut self, approval: WriteApproval) -> Self {
+        self.approval = Some(approval);
         self
     }
 }
@@ -219,6 +247,14 @@ impl Tool for EditFileTool {
         })
     }
 
+    fn requires_approval(&self, _input: &Value) -> bool {
+        self.approval.is_some()
+    }
+
+    fn timeout(&self) -> Option<std::time::Duration> {
+        self.approval.is_some().then_some(APPROVAL_TIMEOUT)
+    }
+
     fn call<'a>(
         &'a self,
         input: Value,
@@ -232,10 +268,24 @@ impl Tool for EditFileTool {
             let edits = resolve_edits(&ctx.workspace_root, batch)?;
             let root = ctx.workspace_root.clone();
             let artifacts = ctx.artifacts.clone();
-            let outcome =
-                tokio::task::spawn_blocking(move || apply_edits(&root, &edits, artifacts.as_ref()))
-                    .await
-                    .map_err(|err| ToolError::Execution(format!("edit task failed: {err}")))??;
+            let outcome = if let Some(approval) = &self.approval {
+                let (edits, mut proposal) = blocking(move || {
+                    let proposal = propose_edits(&edits)?;
+                    Ok((edits, proposal))
+                })
+                .await?;
+                ask_operator(approval, &root, &edits, &mut proposal).await?;
+                blocking(move || {
+                    for (path, original, _) in &proposal.files {
+                        ensure_unchanged(&root, path, original)?;
+                    }
+                    write_edits(&root, proposal, artifacts.as_deref())
+                })
+                .await?
+            } else {
+                blocking(move || write_edits(&root, propose_edits(&edits)?, artifacts.as_deref()))
+                    .await?
+            };
             let (mut effects, mut content, truncated_echo) = assemble_body(&outcome, &self.budgets);
             let mut truncated = false;
             // Trace-level observations from the fused verify (e.g. the
@@ -271,11 +321,6 @@ impl Tool for EditFileTool {
         })
     }
 }
-/// Reads every target file once, applies the edits in order against the
-/// evolving texts, and writes all files back only when every edit
-/// matched exactly once. `root` is the workspace root, for relative
-/// paths in the effects. `artifacts` carries the tier-2 pre-image
-/// capture (already-loaded originals, no extra IO).
 /// Applies one edit to its loaded file text: unique-match replace,
 /// with CRLF/BOM-normalized and trimmed-whitespace repair fallbacks
 /// (review item 3.1). Repair notes land in `repairs`; a refusal
@@ -343,11 +388,54 @@ fn apply_one_edit(
     Ok(())
 }
 
-fn apply_edits(
+/// A batch applied in memory; nothing has reached the disk yet.
+struct EditProposal {
+    /// `(path, original text, edited text)` per distinct file.
+    files: Vec<(PathBuf, String, String)>,
+    /// Where each replacement landed, per file.
+    spans: Vec<Vec<(usize, usize)>>,
+    /// See [`EditOutcome::repairs`].
+    repairs: Vec<String>,
+    /// Files whose text the operator changed before approving it.
+    operator_edited: Vec<String>,
+}
+
+/// Asks the operator about every file of the batch, before any of them is
+/// written: declining one declines the batch. A file the operator edited
+/// takes their text.
+async fn ask_operator(
+    approval: &WriteApproval,
     root: &Path,
     edits: &[(PathBuf, String, String)],
-    artifacts: Option<&std::sync::Arc<dyn loom_kernel::store::ArtifactStore>>,
-) -> Result<EditOutcome, ToolError> {
+    proposal: &mut EditProposal,
+) -> Result<(), ToolError> {
+    for (index, (path, _, text)) in proposal.files.iter_mut().enumerate() {
+        let relative = workspace_relative(root, path);
+        let request = WriteProposal {
+            path: relative.clone(),
+            content: text.clone(),
+            replacements: edits
+                .iter()
+                .filter(|(target, _, _)| target == path)
+                .map(|(_, old, new)| (old.clone(), new.clone()))
+                .collect(),
+            ..WriteProposal::default()
+        };
+        if let Some(edited) = resolve_approval(approval, "edit", request).await? {
+            // The recorded spans index the model's text; echo the
+            // operator's whole file instead.
+            proposal.spans[index] = vec![(0, edited.len())];
+            proposal.operator_edited.push(relative);
+            *text = edited;
+        }
+    }
+    Ok(())
+}
+
+/// Reads every target file once and applies the edits in order against
+/// the evolving texts, in memory. Fails unless every edit matched exactly
+/// once.
+fn propose_edits(edits: &[(PathBuf, String, String)]) -> Result<EditProposal, ToolError> {
     let batch_len = edits.len();
     let prefix = |index: usize| -> String {
         if batch_len > 1 {
@@ -377,9 +465,31 @@ fn apply_edits(
             &mut repairs,
         )?;
     }
+    Ok(EditProposal {
+        files,
+        spans,
+        repairs,
+        operator_edited: Vec::new(),
+    })
+}
+
+/// Writes a proposal's files. `root` is the workspace root, for relative
+/// paths in the effects. `artifacts` carries the tier-2 pre-image capture
+/// (already-loaded originals, no extra IO).
+fn write_edits(
+    root: &Path,
+    proposal: EditProposal,
+    artifacts: Option<&dyn loom_kernel::store::ArtifactStore>,
+) -> Result<EditOutcome, ToolError> {
+    let EditProposal {
+        files,
+        spans,
+        repairs,
+        operator_edited,
+    } = proposal;
     // Syntax guard, rewind capture, and the atomic writes all live in
     // the shared pipeline so `replace_all` cannot write around them.
-    let (resolved, before_images) = write_touched(root, &files, artifacts.map(|arc| &**arc))?;
+    let (resolved, before_images) = write_touched(root, &files, artifacts)?;
     let per_file_counts: Vec<usize> = spans.iter().map(Vec::len).collect();
     let mut echoes = Vec::new();
     for (file_idx, file_spans) in spans.iter().enumerate() {
@@ -387,8 +497,10 @@ fn apply_edits(
             echoes.push((file_idx, *start, *len));
         }
     }
+    let mut detail = edit_detail(&resolved, &per_file_counts);
+    detail.push_str(&operator_edit_note(&operator_edited));
     Ok(EditOutcome {
-        detail: edit_detail(&resolved, &per_file_counts),
+        detail,
         files: resolved,
         spans: echoes,
         repairs,

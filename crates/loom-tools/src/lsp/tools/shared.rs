@@ -1,11 +1,13 @@
 use std::sync::Arc;
 
 use async_lsp::lsp_types;
-use loom_kernel::tool::{ToolContext, ToolError, ToolOutput, ToolSpec};
+use loom_kernel::tool::{ToolContext, ToolEffects, ToolError, ToolOutput, ToolSpec};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::approval::{APPROVAL_TIMEOUT, WriteApproval};
 use crate::budget::head_only;
+use crate::lsp::apply::{apply_approved_edit, apply_workspace_edit};
 use crate::lsp::client::LspServer;
 use crate::lsp::position::{locate_symbol, render_position};
 
@@ -17,9 +19,36 @@ pub(super) const HEAD_BYTES: usize = 16 * 1024;
 pub(crate) struct LspInner {
     /// Attached servers, spawn order.
     pub servers: Vec<Arc<LspServer>>,
+    /// Operator approval before rename or format touches disk. `None`
+    /// writes unattended.
+    pub approval: Option<WriteApproval>,
 }
 
 impl LspInner {
+    /// The execution budget of the tools that write: a gated call also
+    /// waits for a person.
+    pub(super) fn write_timeout(&self) -> Option<std::time::Duration> {
+        self.approval.is_some().then_some(APPROVAL_TIMEOUT)
+    }
+
+    /// Applies a server's edit, asking the operator first when a gate is
+    /// attached. Returns the effects and a note for the result line.
+    pub(super) async fn apply(
+        &self,
+        ctx: &ToolContext,
+        server: &LspServer,
+        edit: &lsp_types::WorkspaceEdit,
+    ) -> Result<(ToolEffects, String), ToolError> {
+        let artifacts = ctx.artifacts.as_ref();
+        match &self.approval {
+            Some(approval) => apply_approved_edit(server, edit, artifacts, approval).await,
+            None => apply_workspace_edit(server, edit, artifacts)
+                .await
+                .map(|effects| (effects, String::new()))
+                .map_err(ToolError::Execution),
+        }
+    }
+
     pub(super) fn pick_server(&self, path: &str) -> Result<Arc<LspServer>, ToolError> {
         self.servers
             .iter()

@@ -228,11 +228,11 @@ impl Engine {
                 "symbols_overview",
                 Box::new(loom_tools::SymbolsOverviewTool::default().with_budgets(config.budgets)),
             )?;
-            register_tool(
-                &mut registry,
-                "replace_symbol",
-                Box::new(loom_tools::ReplaceSymbolTool::default().with_budgets(config.budgets)),
-            )?;
+            let mut replace = loom_tools::ReplaceSymbolTool::default().with_budgets(config.budgets);
+            if let Some(approval) = &overrides.write_approval {
+                replace = replace.with_approval(Arc::clone(approval));
+            }
+            register_tool(&mut registry, "replace_symbol", Box::new(replace))?;
         }
         // Iteration 4: structured git tools. Same opt-in shape as the
         // symbol tools; the bare-loop arm never carries them.
@@ -748,17 +748,7 @@ impl Engine {
         } else {
             loom_tools::mcp::McpAttachment::default()
         };
-        // Slice E1: LSP attach. Same async-open reasoning as MCP; a
-        // missing binary skips that server, an invalid manifest fails
-        // all of LSP closed, and the frozen default registry is
-        // untouched while the flag is off.
-        let lsp = if config.lsp && !overrides.bare_loop {
-            let workspace = std::fs::canonicalize(&config.workspace)
-                .unwrap_or_else(|_| config.workspace.clone());
-            loom_tools::lsp::attach_lsp(&workspace).await
-        } else {
-            loom_tools::lsp::LspAttachment::default()
-        };
+        let lsp = attach_lsp_servers(&config, &overrides).await;
         Engine::open_with_extra_tools(config, overrides, mcp, lsp)
     }
 
@@ -800,19 +790,24 @@ impl Engine {
             // their own to merge, just the tools.
             mcp.tools.extend(extra.tools);
         }
-        // Slice E1: LSP attach. Same async-open reasoning as MCP; a
-        // missing binary skips that server, an invalid manifest fails
-        // all of LSP closed, and the frozen default registry is
-        // untouched while the flag is off.
-        let lsp = if config.lsp && !overrides.bare_loop {
-            let workspace = std::fs::canonicalize(&config.workspace)
-                .unwrap_or_else(|_| config.workspace.clone());
-            loom_tools::lsp::attach_lsp(&workspace).await
-        } else {
-            loom_tools::lsp::LspAttachment::default()
-        };
+        let lsp = attach_lsp_servers(&config, &overrides).await;
         Engine::open_with_extra_tools(config, overrides, mcp, lsp)
     }
+}
+
+/// Slice E1: LSP attach. Same async-open reasoning as MCP; a missing
+/// binary skips that server, an invalid manifest fails all of LSP closed,
+/// and the frozen default registry is untouched while the flag is off.
+async fn attach_lsp_servers(
+    config: &EngineConfig,
+    overrides: &EngineOverrides,
+) -> loom_tools::lsp::LspAttachment {
+    if !config.lsp || overrides.bare_loop {
+        return loom_tools::lsp::LspAttachment::default();
+    }
+    let workspace =
+        std::fs::canonicalize(&config.workspace).unwrap_or_else(|_| config.workspace.clone());
+    loom_tools::lsp::attach_lsp(&workspace, overrides.write_approval.clone()).await
 }
 
 /// Registers one tool, mapping a registration failure to the engine error

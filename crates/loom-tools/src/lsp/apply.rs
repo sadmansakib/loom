@@ -35,12 +35,16 @@
 mod text;
 
 use std::borrow::Cow;
-use text::{apply_text_edits, plain_edits};
+use text::{apply_text_edits, plain_edits, preview_lines};
 
 use async_lsp::lsp_types;
 use loom_kernel::store::ArtifactStore;
-use loom_kernel::tool::{BeforeImage, ToolEffects};
+use loom_kernel::tool::{BeforeImage, ToolEffects, ToolError};
 
+use crate::approval::{
+    WriteApproval, WriteProposal, changed_while_waiting, operator_edit_note, resolve_approval,
+};
+use crate::confinement::{verify_parent_within, workspace_relative};
 use crate::lsp::client::LspServer;
 use crate::pre_image::capture_before_image;
 
@@ -83,6 +87,31 @@ enum Undo {
 }
 
 impl Undo {
+    /// Checks that the disk still holds what this undo would restore. The
+    /// operator may take minutes to answer, and applying the plan over a
+    /// file that changed meanwhile would lose that change.
+    async fn ensure_current(&self, root: &std::path::Path) -> Result<(), ToolError> {
+        let (path, expected) = match self {
+            Undo::RemoveFile(path) => (path, None),
+            Undo::WriteBytes { path, bytes } => (path, Some(bytes)),
+            Undo::RenameBack { from, to, replaced } => {
+                verify_parent_within(root, from)?;
+                (to, replaced.as_ref())
+            }
+        };
+        verify_parent_within(root, path)?;
+        let current = match tokio::fs::read(path).await {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return Err(changed_while_waiting(root, path)),
+        };
+        if current.as_ref() == expected {
+            Ok(())
+        } else {
+            Err(changed_while_waiting(root, path))
+        }
+    }
+
     /// Best effort; errors are collected by the caller so a rollback is
     /// reported honestly rather than silently half-done.
     async fn rollback(self) -> Result<(), String> {
@@ -119,13 +148,16 @@ struct PlannedOp {
     /// refuses those paths rather than guessing. Renames carry two —
     /// deleted source first, written target second.
     before_images: Vec<BeforeImage>,
+    /// The `(old, new)` lines of an edit, for the approval prompt.
+    preview: Vec<(String, String)>,
 }
 
 /// Resolves a server-supplied URI to a workspace-confined path.
 ///
 /// Servers are untrusted: a `WorkspaceEdit` naming `/etc/passwd` or any
-/// other path outside the workspace is rejected here, before any IO —
-/// the confinement invariant every other loom write tool obeys.
+/// other path outside the workspace is rejected here, before any IO, and
+/// so is workspace control state (`.loom`, `.git`, `.cargo`) — the
+/// invariants every other loom write tool obeys.
 pub(crate) fn confined_path(
     server: &LspServer,
     uri: &lsp_types::Url,
@@ -135,8 +167,11 @@ pub(crate) fn confined_path(
         .to_file_path()
         .map_err(|()| format!("{op}: non-file uri {uri}"))?;
     let display = path.display().to_string();
-    crate::confinement::resolve_within(server.workspace_root(), &display)
-        .map_err(|e| format!("{op}: uri {display} escapes the workspace root: {e}"))
+    let root = server.workspace_root();
+    let resolved = crate::confinement::resolve_within(root, &display)
+        .map_err(|e| format!("{op}: uri {display} escapes the workspace root: {e}"))?;
+    crate::confinement::ensure_mutable(root, &resolved).map_err(|e| format!("{op}: {e}"))?;
+    Ok(resolved)
 }
 
 /// The workspace-relative string under which a path's effects and
@@ -265,6 +300,7 @@ async fn plan_create(
         op: PlanOp::Create { path },
         undo,
         before_images: before_image.into_iter().collect(),
+        preview: Vec::new(),
     }))
 }
 
@@ -323,6 +359,7 @@ async fn plan_rename(
         },
         undo: Undo::RenameBack { from, to, replaced },
         before_images,
+        preview: Vec::new(),
     }))
 }
 
@@ -360,6 +397,7 @@ async fn plan_delete(
             bytes,
         },
         before_images: before_image.into_iter().collect(),
+        preview: Vec::new(),
     }))
 }
 
@@ -391,6 +429,8 @@ async fn plan_edit(
     let original = text.clone().into_bytes();
     let edits = plain_edits(&doc_edit.edits);
     apply_text_edits(&mut text, &edits, server.uses_utf8_positions())?;
+    let original_text = std::str::from_utf8(&original).unwrap_or_default();
+    let preview = preview_lines(original_text, &edits, server.uses_utf8_positions())?;
     let rel = effect_key(server, &path);
     let before_image = capture_before_image(store, &rel, Some(&original));
     Ok(PlannedOp {
@@ -400,6 +440,7 @@ async fn plan_edit(
             bytes: original,
         },
         before_images: before_image.into_iter().collect(),
+        preview,
     })
 }
 
@@ -485,6 +526,7 @@ async fn apply_plan(
         op,
         undo,
         before_images,
+        preview: _,
     } in plan
     {
         if let Err(error) = perform(op, root, &mut effects, &mut notes).await {
@@ -515,6 +557,91 @@ pub(crate) async fn apply_workspace_edit(
     artifacts: Option<&std::sync::Arc<dyn ArtifactStore>>,
 ) -> Result<ToolEffects, String> {
     let plan = plan_workspace_edit(server, edit, artifacts).await?;
+    commit(server, plan).await
+}
+
+/// [`apply_workspace_edit`] behind the operator's approval: one question
+/// for the whole edit, asked on the finished plan and before any of it
+/// runs. Also returns the note about an operator edit, if any.
+pub(crate) async fn apply_approved_edit(
+    server: &LspServer,
+    edit: &lsp_types::WorkspaceEdit,
+    artifacts: Option<&std::sync::Arc<dyn ArtifactStore>>,
+    approval: &WriteApproval,
+) -> Result<(ToolEffects, String), ToolError> {
+    let root = server.workspace_root();
+    let mut plan = plan_workspace_edit(server, edit, artifacts)
+        .await
+        .map_err(ToolError::Execution)?;
+    let mut operator_edited = Vec::new();
+    if !plan.is_empty() {
+        let proposal = describe_plan(&plan, root);
+        let path = proposal.path.clone();
+        if let Some(edited) = resolve_approval(approval, "edit", proposal).await?
+            && let [
+                PlannedOp {
+                    op: PlanOp::Edit { text, .. },
+                    ..
+                },
+            ] = plan.as_mut_slice()
+        {
+            *text = edited;
+            operator_edited.push(path);
+        }
+        for planned in &plan {
+            planned.undo.ensure_current(root).await?;
+        }
+    }
+    let effects = commit(server, plan).await.map_err(ToolError::Execution)?;
+    Ok((effects, operator_edit_note(&operator_edited)))
+}
+
+/// What the operator is asked about a plan.
+fn describe_plan(plan: &[PlannedOp], root: &std::path::Path) -> WriteProposal {
+    let mut proposal = WriteProposal::default();
+    let mut files = Vec::with_capacity(plan.len());
+    for planned in plan {
+        let (path, operation) = match (&planned.op, &planned.undo) {
+            (PlanOp::Edit { path, .. }, _) => (path, None),
+            (PlanOp::Create { path }, Undo::WriteBytes { .. }) => (path, Some("empty")),
+            (PlanOp::Create { path }, _) => (path, Some("create")),
+            (PlanOp::Delete { path }, _) => (path, Some("delete")),
+            (PlanOp::Rename { from, .. }, _) => (from, Some("move")),
+        };
+        let relative = workspace_relative(root, path);
+        if let Some(operation) = operation {
+            let mut line = format!("{operation} {relative}");
+            if let PlanOp::Rename { to, .. } = &planned.op {
+                line.push_str(" → ");
+                line.push_str(&workspace_relative(root, to));
+            }
+            if matches!(&planned.undo, Undo::RenameBack { replaced, .. } if replaced.is_some()) {
+                line.push_str(" (replaces the existing file)");
+            }
+            proposal.file_operations.push(line);
+        }
+        proposal
+            .replacements
+            .extend(planned.preview.iter().cloned());
+        files.push(relative);
+    }
+    if let [
+        PlannedOp {
+            op: PlanOp::Edit { text, .. },
+            ..
+        },
+    ] = plan
+    {
+        proposal.content.clone_from(text);
+    }
+    let mut files = files.into_iter();
+    proposal.path = files.next().unwrap_or_default();
+    proposal.other_files = files.collect();
+    proposal
+}
+
+/// Runs a plan, then keeps the server's view of open files current.
+async fn commit(server: &LspServer, plan: Vec<PlannedOp>) -> Result<ToolEffects, String> {
     let (effects, notes) = apply_plan(plan, server.workspace_root()).await?;
     // Keep the server's view of open files current — after commit only.
     for (path, text) in notes {

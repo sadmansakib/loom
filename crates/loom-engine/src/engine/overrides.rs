@@ -91,10 +91,11 @@ pub struct EngineOverrides {
     /// `request_permission`, so an editor operator becomes the
     /// approver.
     pub ask: Option<AskResolver>,
-    /// An approval callback for file writes (`write_file`), asked before
-    /// each write runs. `None` keeps writes unattended, as today. The TUI
-    /// supplies one so the operator approves each write unless they chose
-    /// "never ask again" for the workspace.
+    /// An approval callback for file writes (`write_file`,
+    /// `edit_file`, `replace_all`, `replace_symbol`, `lsp_rename`,
+    /// `lsp_format`), asked before each one runs. `None` keeps them
+    /// unattended. The TUI supplies one so the operator approves each
+    /// unless they chose "never ask again" for the workspace.
     pub write_approval: Option<loom_tools::WriteApproval>,
 }
 

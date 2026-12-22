@@ -118,12 +118,7 @@ impl IdleFacts {
         Self {
             tool_call_budget: config.task_budget.max_tool_calls,
             wall_budget: config.task_budget.max_wall_time,
-            // `edit_file` has no approval gate; only `write_file` asks.
-            write_permission: if writes_allowed {
-                "allowed"
-            } else {
-                "ask · edits on"
-            },
+            write_permission: if writes_allowed { "allowed" } else { "ask" },
             // The verdict for programs the manifest has no rule for; ruled
             // programs always run and denied ones never do.
             shell_permission: match CommandPolicy::from_manifest(&config.workspace)
@@ -993,26 +988,27 @@ fn draw_approval_box(frame: &mut Frame<'_>, area: Rect, request: &crate::approva
             network,
             ..
         } => ask_box_lines(line, *sandboxed, *network),
-        crate::approval::Request::Write { path, content, .. } => {
-            write_box_lines(path, content, area.width)
+        crate::approval::Request::Write { proposal, .. } => {
+            if proposal.replacements.is_empty() && proposal.is_editable() {
+                write_box_lines(&proposal.path, &proposal.content, area.width)
+            } else {
+                edit_box_lines(proposal, area.width)
+            }
         }
     };
     let available = usize::from(area.height.saturating_sub(2)).max(1);
     // When the thread pane is short, drop the diff before the answer keys:
     // the operator must always see how to answer.
     while lines.len() > available && lines.len() > 3 {
-        lines.remove(2);
+        // From the bottom of the preview up: the file list and the moves
+        // and deletions above it matter more than the changed lines.
+        lines.remove(lines.len().saturating_sub(3).max(2));
     }
     if lines.len() > available {
-        lines.truncate(available.max(2));
-        let keys = Line::from(Span::styled(
-            "  [y] allow once   [a] allow for session   [n] deny   [e] edit",
-            fg(theme::IVORY),
-        ));
-        if available > 1 {
-            let last = lines.len().saturating_sub(1);
-            lines[last] = keys;
-        }
+        // The last line names the keys this prompt really takes.
+        let keys = lines.pop();
+        lines.truncate(available.max(2) - 1);
+        lines.extend(keys);
     }
     let height = area
         .height
@@ -1107,15 +1103,134 @@ fn write_box_lines(path: &str, content: &str, width: u16) -> Vec<Line<'static>> 
             )));
         }
     }
-    lines.push(Line::from(Span::styled(
-        "  Writes touch your working tree. Reads never ask.",
-        fg(theme::DIM),
-    )));
-    lines.push(Line::from(Span::styled(
-        "  [y] once   [a] session   [n] deny   [e] edit first",
-        fg(theme::IVORY),
-    )));
+    lines.extend(write_box_footer(true));
     lines
+}
+
+/// `editable` is false when one answer covers several files.
+fn write_box_footer(editable: bool) -> [Line<'static>; 2] {
+    [
+        Line::from(Span::styled(
+            "  Writes touch your working tree. Reads never ask.",
+            fg(theme::DIM),
+        )),
+        Line::from(Span::styled(
+            if editable {
+                "  [y] once   [a] session   [n] deny   [e] edit first"
+            } else {
+                "  [y] once   [a] session   [n] deny"
+            },
+            fg(theme::IVORY),
+        )),
+    ]
+}
+
+/// Changed lines an edit prompt shows before it says how many are left.
+const EDIT_PREVIEW_LINES: usize = 10;
+
+/// File operations an edit prompt names before it says how many are left.
+const EDIT_OPERATION_LINES: usize = 5;
+
+fn edit_box_lines(proposal: &loom_core::tools::WriteProposal, width: u16) -> Vec<Line<'static>> {
+    let other_files = &proposal.other_files;
+    let mut changed: Vec<(char, &str)> = Vec::new();
+    for (old, new) in &proposal.replacements {
+        let (removed, added) = changed_lines(old, new);
+        changed.extend(removed.into_iter().map(|line| ('−', line)));
+        changed.extend(added.into_iter().map(|line| ('+', line)));
+    }
+    let removed = changed.iter().filter(|(sign, _)| *sign == '−').count();
+    let mut lines = vec![
+        Line::from(Span::styled(
+            if other_files.is_empty() {
+                "◇ Allow this edit? The task is paused, not failed.".to_owned()
+            } else {
+                format!(
+                    "◇ Allow this edit to {} files? The task is paused, not failed.",
+                    other_files.len() + 1
+                )
+            },
+            fg(theme::AMBER).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(vec![
+            Span::styled("  ", fg(theme::DIM)),
+            Span::styled(proposal.path.clone(), fg(theme::BLUE)),
+            Span::styled(
+                format!("   +{} −{removed}", changed.len() - removed),
+                fg(theme::SAGE),
+            ),
+        ]),
+    ];
+    if !other_files.is_empty() {
+        let list = format!("also {}", other_files.join(", "));
+        lines.push(Line::from(Span::styled(
+            format!(
+                "  {}",
+                thread::truncate_chars(&list, usize::from(width).saturating_sub(6))
+            ),
+            fg(theme::BLUE),
+        )));
+    }
+    let operations = &proposal.file_operations;
+    for operation in operations.iter().take(EDIT_OPERATION_LINES) {
+        let operation = thread::truncate_chars(operation, usize::from(width).saturating_sub(6));
+        lines.push(Line::from(Span::styled(
+            format!("  {operation}"),
+            fg(theme::CORAL),
+        )));
+    }
+    if operations.len() > EDIT_OPERATION_LINES {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "  … {} more files created, moved, or deleted",
+                operations.len() - EDIT_OPERATION_LINES
+            ),
+            fg(theme::CORAL),
+        )));
+    }
+    for (sign, line) in changed.iter().take(EDIT_PREVIEW_LINES) {
+        let color = if *sign == '+' {
+            theme::SAGE
+        } else {
+            theme::CORAL
+        };
+        let line = thread::truncate_chars(line, usize::from(width).saturating_sub(8));
+        lines.push(Line::from(Span::styled(
+            format!("  {sign} {line}"),
+            fg(color),
+        )));
+    }
+    if changed.len() > EDIT_PREVIEW_LINES {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "  … {} more changed lines",
+                changed.len() - EDIT_PREVIEW_LINES
+            ),
+            fg(theme::DIM),
+        )));
+    }
+    lines.extend(write_box_footer(proposal.is_editable()));
+    lines
+}
+
+/// The lines a replacement really changes: models quote unchanged lines
+/// around an edit to make it unique, so shared leading and trailing lines
+/// are left out.
+fn changed_lines<'a>(old: &'a str, new: &'a str) -> (Vec<&'a str>, Vec<&'a str>) {
+    let mut old: Vec<&str> = old.lines().collect();
+    let mut new: Vec<&str> = new.lines().collect();
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    old.drain(..head);
+    new.drain(..head);
+    let tail = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    old.truncate(old.len() - tail);
+    new.truncate(new.len() - tail);
+    (old, new)
 }
 
 /// Dismiss-on-any-key panel: `/stats` today, `/rewind` listings next.

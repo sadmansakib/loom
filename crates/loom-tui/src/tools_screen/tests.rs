@@ -96,7 +96,7 @@ fn draw_lists_builtin_classes_and_mcp_servers() {
         "MCP SERVERS",
         "github",
         "connected",
-        "9 built-in · 1 MCP",
+        "10 built-in · 1 MCP",
         "[/permission]",
         "class",
         "timeout",
@@ -180,4 +180,13 @@ fn narrow_terminal_keeps_the_attach_status_visible() {
         text.contains("failed to attach"),
         "missing failed to attach at 80 cols"
     );
+}
+
+#[test]
+fn every_file_writing_tool_follows_the_writes_choice() {
+    for name in ["write_file", "edit_file", "replace_all"] {
+        assert_eq!(permission(name, false), "ask");
+        assert_eq!(permission(name, true), "allowed (saved)");
+    }
+    assert_eq!(permission("read_file", false), "ask never");
 }

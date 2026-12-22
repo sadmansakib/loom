@@ -1,7 +1,9 @@
 use super::*;
+use crate::approval::{WriteApproval, WriteDecision, WriteProposal};
 use loom_kernel::tool::Tool;
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -698,4 +700,108 @@ async fn fused_check_fixes_and_verifies_in_one_call() {
     );
     assert_eq!(output.effects.files_written, vec!["src/lib.rs".to_string()]);
     assert_eq!(output.effects.commands_run.len(), 1);
+}
+
+/// A tool whose approval hook records what it was asked and answers with
+/// `decide`.
+fn gated(
+    decide: impl Fn(&WriteProposal) -> WriteDecision + Send + Sync + 'static,
+) -> (EditFileTool, Arc<Mutex<Vec<WriteProposal>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&asked);
+    let approval: WriteApproval = Arc::new(move |proposal| {
+        let decision = decide(&proposal);
+        log.lock().expect("log").push(proposal);
+        Box::pin(async move { decision })
+    });
+    (EditFileTool::default().with_approval(approval), asked)
+}
+
+#[tokio::test]
+async fn an_approved_edit_shows_the_replacement_then_lands() {
+    let (_guard, root) = temp_root();
+    std::fs::write(root.join("a.txt"), "one\ntwo\n").expect("seed");
+    let (tool, asked) = gated(|_| WriteDecision::Allow);
+    let args = json!({"path": "a.txt", "old_string": "two", "new_string": "2"});
+    assert!(tool.requires_approval(&args));
+    assert!(!EditFileTool::default().requires_approval(&args));
+    tool.call(args, &ctx(&root)).await.expect("allowed");
+    assert_eq!(
+        *asked.lock().expect("log"),
+        [WriteProposal {
+            path: "a.txt".to_owned(),
+            content: "one\n2\n".to_owned(),
+            replacements: vec![("two".to_owned(), "2".to_owned())],
+            ..WriteProposal::default()
+        }]
+    );
+    let text = std::fs::read_to_string(root.join("a.txt")).expect("read");
+    assert_eq!(text, "one\n2\n");
+}
+
+#[tokio::test]
+async fn declining_one_file_of_a_batch_writes_none_of_it() {
+    let (_guard, root) = temp_root();
+    std::fs::write(root.join("a.txt"), "one\n").expect("seed");
+    std::fs::write(root.join("b.txt"), "one\n").expect("seed");
+    let (tool, asked) = gated(|proposal| match proposal.path.as_str() {
+        "b.txt" => WriteDecision::Decline,
+        _ => WriteDecision::Allow,
+    });
+    let args = json!({"path": "a.txt", "edits": [
+        {"old_string": "one", "new_string": "1"},
+        {"path": "b.txt", "old_string": "one", "new_string": "1"},
+    ]});
+    let err = tool.call(args, &ctx(&root)).await.expect_err("declined");
+    assert!(matches!(err, ToolError::Declined(_)), "{err}");
+    assert_eq!(asked.lock().expect("log").len(), 2);
+    for name in ["a.txt", "b.txt"] {
+        let text = std::fs::read_to_string(root.join(name)).expect("read");
+        assert_eq!(text, "one\n", "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_operator_edit_lands_and_is_reported_to_the_model() {
+    let (_guard, root) = temp_root();
+    std::fs::write(root.join("a.txt"), "one\n").expect("seed");
+    // Shorter than the model's text, so a stale echo span would be out of range.
+    let (tool, _) = gated(|_| WriteDecision::Edit("é\n".to_owned()));
+    let args = json!({"path": "a.txt", "old_string": "one", "new_string": "a longer line"});
+    let output = tool.call(args, &ctx(&root)).await.expect("edited");
+    assert!(
+        output
+            .content
+            .contains("the operator changed the edit to a.txt")
+    );
+    assert!(output.content.contains("1\té"), "{}", output.content);
+    let text = std::fs::read_to_string(root.join("a.txt")).expect("read");
+    assert_eq!(text, "é\n");
+}
+
+#[tokio::test]
+async fn an_edit_approved_after_the_file_changed_is_refused() {
+    let (_guard, root) = temp_root();
+    let path = root.join("a.txt");
+    std::fs::write(&path, "one\n").expect("seed");
+    let changed = path.clone();
+    let (tool, _) = gated(move |_| {
+        std::fs::write(&changed, "one\nadded by the operator\n").expect("change");
+        WriteDecision::Allow
+    });
+    let args = json!({"path": "a.txt", "old_string": "one", "new_string": "1"});
+    let err = tool.call(args, &ctx(&root)).await.expect_err("stale");
+    assert!(err.to_string().contains("changed while"), "{err}");
+    let text = std::fs::read_to_string(&path).expect("read");
+    assert_eq!(text, "one\nadded by the operator\n");
+}
+
+#[tokio::test]
+async fn an_edit_that_does_not_match_never_asks() {
+    let (_guard, root) = temp_root();
+    std::fs::write(root.join("a.txt"), "one\n").expect("seed");
+    let (tool, asked) = gated(|_| WriteDecision::Allow);
+    let args = json!({"path": "a.txt", "old_string": "absent", "new_string": "1"});
+    tool.call(args, &ctx(&root)).await.expect_err("no match");
+    assert_eq!(asked.lock().expect("log").len(), 0);
 }

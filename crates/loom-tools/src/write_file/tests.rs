@@ -1,4 +1,5 @@
 use super::*;
+use crate::approval::WriteDecision;
 use loom_kernel::tool::Tool;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ async fn write(root: &Path, args: Value) -> Result<ToolOutput, ToolError> {
 
 /// A tool whose approval hook always answers `decision`.
 fn gated(decision: WriteDecision) -> WriteFileTool {
-    let approval: WriteApproval = std::sync::Arc::new(move |_path, _content| {
+    let approval: WriteApproval = std::sync::Arc::new(move |_proposal| {
         let decision = decision.clone();
         Box::pin(async move { decision })
     });

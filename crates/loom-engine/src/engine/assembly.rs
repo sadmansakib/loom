@@ -282,21 +282,29 @@ pub(crate) fn build_registry(
     )?;
     register(
         "edit_file",
-        Box::new(
-            EditFileTool::default()
+        Box::new({
+            let mut edit = EditFileTool::default()
                 .with_budgets(budgets)
                 .with_autofix(autofix)
-                .with_policy(policy.clone()),
-        ),
+                .with_policy(policy.clone());
+            if let Some(approval) = write_approval {
+                edit = edit.with_approval(Arc::clone(approval));
+            }
+            edit
+        }),
     )?;
     register(
         "replace_all",
-        Box::new(
-            ReplaceAllTool::default()
+        Box::new({
+            let mut replace = ReplaceAllTool::default()
                 .with_budgets(budgets)
                 .with_autofix(autofix)
-                .with_policy(policy.clone()),
-        ),
+                .with_policy(policy.clone());
+            if let Some(approval) = write_approval {
+                replace = replace.with_approval(Arc::clone(approval));
+            }
+            replace
+        }),
     )?;
     let mut run_command = RunCommandTool::with_policy(policy.clone()).with_budgets(budgets);
     let mut verify = VerifyTool::with_policy(policy.clone())
