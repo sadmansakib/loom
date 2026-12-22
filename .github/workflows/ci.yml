@@ -41,10 +41,10 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
-      # `rust-version` is the floor the suite must stay green on. It was
-      # 1.88 until `uuid` 1.27 (v7 ids) declared 1.89, which made the
-      # declared floor unsatisfiable; the workspace now builds on 1.89.
-      - uses: dtolnay/rust-toolchain@1.89
+      # `rust-version` is the floor the suite must stay green on. Keep this
+      # pin equal to it in Cargo.toml: cargo refuses to build the
+      # workspace on anything older.
+      - uses: dtolnay/rust-toolchain@1.100
       - uses: Swatinem/rust-cache@v2
 
       # Every run_command/verify invocation on Linux is wrapped in bwrap,
