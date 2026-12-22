@@ -166,8 +166,15 @@ pub(super) fn bubblewrap_argv(
     // `--bind-try` skips a missing source and still binds a present
     // one read-write, which is the intended grant either way.
     for dir in writable.optional {
+        // A plain bind is mounted `nodev`, so a granted device (git needs
+        // `/dev/null`) could not even be opened.
+        let flag = if dir.starts_with("/dev") {
+            "--dev-bind-try"
+        } else {
+            "--bind-try"
+        };
         let dir = dir.to_string_lossy().into_owned();
-        wrapped.extend(["--bind-try", &dir, &dir].iter().map(|s| (*s).to_owned()));
+        wrapped.extend([flag, &dir, &dir].iter().map(|s| (*s).to_owned()));
     }
     // /tmp is a tmpfs mounted above; this bind only matters when
     // TMPDIR points somewhere else, and is optional for the same
@@ -179,8 +186,15 @@ pub(super) fn bubblewrap_argv(
     // `--ro-bind-try` shadows the workspace bind at that subtree and
     // writes to `.loom`, `.cargo`, or git's config/hooks land on a
     // read-only mount. `-try` keeps a fresh workspace without `.git`
-    // (or without `.loom`) from aborting the sandbox.
+    // (or without `.loom`) from aborting the sandbox. It forgives only a
+    // missing path, though: in a linked worktree `.git` is a file, so
+    // `.git/config` fails with ENOTDIR and has to be left out here.
     for path in protected {
+        if std::fs::symlink_metadata(path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotADirectory)
+        {
+            continue;
+        }
         let path = path.to_string_lossy().into_owned();
         wrapped.extend(
             ["--ro-bind-try", &path, &path]

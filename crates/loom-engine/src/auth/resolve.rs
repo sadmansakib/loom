@@ -160,10 +160,13 @@ pub(crate) fn run_command(command: &str) -> Result<String, AuthError> {
 
 /// The injectable-deadline core of [`run_command`]; tests shorten it.
 ///
-/// The wait is bounded: on timeout the child is killed and reaped so
-/// no orphan lingers, and the error names the command — never its
-/// output, which is a secret. Stderr is discarded for the same
-/// reason. The child is killed on timeout from this side (a sync
+/// The wait is bounded, even when a process the shell started still holds
+/// the output pipe: on timeout the shell is killed and reaped, and the
+/// reader is left behind rather than joined. Such a process may outlive
+/// the call; a process group of its own would let us kill it, but would
+/// also cut a helper that prompts off from the terminal. The error names
+/// the command — never its output, which is a secret. Stderr is discarded
+/// for the same reason. The child is killed on timeout from this side (a sync
 /// poll loop rather than `kill_on_drop`, because both callers —
 /// engine open and `loom auth add` — are synchronous contexts).
 pub(super) fn run_command_with_timeout(
@@ -180,13 +183,18 @@ pub(super) fn run_command_with_timeout(
     // Drain stdout on a thread: a chatty command must not fill the
     // pipe and deadlock the bounded wait below.
     let pipe = child.stdout.take();
-    let reader = std::thread::spawn(move || {
+    let (sender, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(mut pipe) = pipe {
             let _ = std::io::Read::read_to_end(&mut pipe, &mut bytes);
         }
-        bytes
+        let _ = sender.send(bytes);
     });
+    let timed_out = || AuthError::CommandTimeout {
+        command: command.to_owned(),
+        millis: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+    };
     let deadline = std::time::Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
@@ -197,23 +205,20 @@ pub(super) fn run_command_with_timeout(
                 } else {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = reader.join();
-                    let millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-                    return Err(AuthError::CommandTimeout {
-                        command: command.to_owned(),
-                        millis,
-                    });
+                    return Err(timed_out());
                 }
             }
             Err(error) => return Err(AuthError::Command(error.to_string())),
         }
     };
-    let output = reader.join().unwrap_or_default();
     if !status.success() {
         return Err(AuthError::Command(format!(
             "`{command}` exited with {status}"
         )));
     }
+    let output = output
+        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        .map_err(|_| timed_out())?;
     let secret = String::from_utf8_lossy(&output).trim().to_owned();
     if secret.is_empty() {
         return Err(AuthError::Command(format!(

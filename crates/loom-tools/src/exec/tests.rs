@@ -205,7 +205,12 @@ async fn an_escaped_descendant_marks_the_stream_truncated() {
     let ctx = ToolContext::new(root, CancellationToken::new(), Duration::from_secs(120));
     let sandbox = crate::sandbox::Sandbox::resolve(
         &ctx.workspace_root,
-        crate::sandbox::SandboxGrants::from_rule(None),
+        // Unsandboxed on purpose: under bwrap the descendant dies with its
+        // PID namespace, so nothing can escape and there is no hold to mark.
+        crate::sandbox::SandboxGrants {
+            enabled: false,
+            ..crate::sandbox::SandboxGrants::from_rule(None)
+        },
     );
     let args = vec![
         "-c".to_owned(),
